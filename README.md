@@ -23,6 +23,7 @@ CMSC 141 final project, section XII (Multitape TM).
 - [Setup](#setup)
 - [Typing a machine](#typing-a-machine)
 - [The app](#the-app)
+- [Themes](#themes)
 - [Presets](#presets)
 - [Plain mode](#plain-mode)
 - [What the result means](#what-the-result-means)
@@ -148,6 +149,7 @@ What you type decides what happens:
 | `/clear` | Deletes every rule (type it twice) |
 | `/run 101+11` | Runs an input; `/run` alone runs the empty string |
 | `/preset` | Lists the presets; `/preset add-any` loads one |
+| `/theme` | Lists the colour themes; `/theme claude` switches to one |
 | `/quit` | Leaves the app (so does Ctrl+Q) |
 
 After a run, with the prompt empty, **← and →** step the machine back and
@@ -170,6 +172,20 @@ Colours help you read the transcript:
 - State names are yellow, moves (`L R S`) are magenta, and the blank `B` is grey.
 - Commands named in a reply, and the things you can click, are cyan.
 - Your own lines, labels and hints are grey.
+
+### Themes
+
+`/theme` lists the colour themes. Click one, or type `/theme <name>`, to
+switch. Everything already on screen is recoloured, and the app remembers your
+choice next time (in `.multitape-tm.json` in your home folder, not in the
+project).
+
+| Theme | Looks like |
+|---|---|
+| `terminal` | Your terminal's own colours (the default, described above) |
+| `claude` | Claude Code's colours: orange logo, amber states, periwinkle commands, soft green and red |
+| `mono` | No colour, just bold, italic and underline: good on a projector |
+| `phosphor` | An old green-screen terminal, with amber for errors |
 
 ## Presets
 
