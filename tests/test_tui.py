@@ -1,7 +1,10 @@
 import asyncio
 import functools
 import importlib.util
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 HAVE_TEXTUAL = importlib.util.find_spec("textual") is not None
 
@@ -20,12 +23,14 @@ def withApp(test):
     @functools.wraps(test)
     def wrapper(self):
         async def scenario():
-            self.app = MultitapeApp()
+            self.app = MultitapeApp(savedPath=self.savedPath)
             async with self.app.run_test(size=(120, 40)) as self.pilot:
                 await self.pilot.pause()
                 await test(self)
 
-        asyncio.run(scenario())
+        with tempfile.TemporaryDirectory() as folder:
+            self.savedPath = Path(folder) / "saved-presets.json"  # never the real file
+            asyncio.run(scenario())
 
     return wrapper
 
@@ -248,6 +253,77 @@ class AppTest(unittest.TestCase):
         self.assertIn("type /preset add-any again", self.said())
         await self.send("/preset add-any")
         self.assertEqual(len(self.app.rules), 33)
+
+    # ---- saved presets --------------------------------------------------
+
+    def saved(self):
+        return json.loads(self.savedPath.read_text(encoding="utf-8"))
+
+    @withApp
+    async def test_saving_the_machine_as_a_preset(self):
+        await self.sendAll(COPY_MACHINE + ["01", "/preset save cpy copy tape 1 to tape 2"])
+        preset = self.saved()["cpy"]
+        self.assertEqual(preset["title"], "copy tape 1 to tape 2")
+        self.assertEqual((preset["k"], preset["finals"], preset["sample"]), (2, ["qf"], "01"))
+        self.assertEqual(preset["rules"][0], "q0, [0,B] -> q0, [0,0], [R,R]")
+        self.assertIn("saved cpy", self.said())
+
+    @withApp
+    async def test_the_preset_list_shows_saved_ones_and_a_click_loads_one(self):
+        await self.sendAll(COPY_MACHINE + ["/preset save cpy", "/clear", "/clear", "/preset"])
+        self.assertIn("add-any", self.said())
+        self.assertIn("saved", [link for link in self.app.query(Link)
+                                if link.label.startswith("cpy")][0].label)
+        await self.clickLink("cpy")
+        self.assertEqual((len(self.app.rules), self.app.k), (3, 2))
+
+    @withApp
+    async def test_a_saved_preset_loads_by_name(self):
+        await self.sendAll(COPY_MACHINE + ["/preset save cpy", "/clear", "/clear", "/tapes 5",
+                                           "/preset cpy", "0110"])
+        self.assertEqual(self.app.k, 2)
+        self.assertIn("ACCEPT '0110'", self.said())
+
+    @withApp
+    async def test_saving_over_a_saved_preset_asks_first(self):
+        await self.sendAll(COPY_MACHINE + ["/preset save cpy", "q1 0B q1 00 RR",
+                                           "/preset save cpy"])
+        self.assertIn("type /preset save cpy again", self.said())
+        self.assertEqual(len(self.saved()["cpy"]["rules"]), 3)
+        await self.send("/preset save cpy")
+        self.assertEqual(len(self.saved()["cpy"]["rules"]), 4)
+
+    @withApp
+    async def test_deleting_a_saved_preset_asks_first(self):
+        await self.sendAll(COPY_MACHINE + ["/preset save cpy", "/preset delete cpy"])
+        self.assertIn("type /preset delete cpy again", self.said())
+        self.assertIn("cpy", self.saved())
+        await self.send("/preset delete cpy")
+        self.assertEqual(self.saved(), {})
+        self.assertIn("deleted cpy", self.said())
+
+    @withApp
+    async def test_built_in_presets_are_protected(self):
+        await self.sendAll(COPY_MACHINE + ["/preset save add-any", "/preset delete add-any"])
+        self.assertEqual(self.said().count("built in"), 2)
+        self.assertFalse(self.savedPath.exists())
+
+    @withApp
+    async def test_saving_needs_a_good_name_and_some_rules(self):
+        await self.send("/preset save cpy")
+        self.assertIn("no rules to save", self.said())
+        await self.sendAll(COPY_MACHINE + ["/preset save", "/preset save a,b"])
+        self.assertIn("give the preset a name, like /preset save mult3", self.said())
+        self.assertIn("letters, digits", self.said())
+        self.assertFalse(self.savedPath.exists())
+
+    @withApp
+    async def test_a_broken_presets_file_says_so(self):
+        self.savedPath.write_text("{oops", encoding="utf-8")
+        await self.sendAll(COPY_MACHINE + ["/preset", "/preset save cpy"])
+        self.assertIn("saved-presets.json", self.said())
+        self.assertIn("add-any", self.said())
+        self.assertEqual(self.savedPath.read_text(encoding="utf-8"), "{oops")
 
     # ---- colours --------------------------------------------------------
 
