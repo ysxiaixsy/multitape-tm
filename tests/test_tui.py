@@ -389,7 +389,6 @@ class AppTest(unittest.TestCase):
         self.assertEqual(str(text.style), "")
         self.assertEqual(self.coloured(text, "bold"), ["multitape-tm"])
 
-    @unittest.expectedFailure
     @withApp
     async def test_the_transcript_scrollbar_is_grey_not_blue(self):
         from textual.color import Color

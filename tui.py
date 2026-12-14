@@ -148,7 +148,11 @@ class MultitapeApp(App):
     ]
     CSS = """
     #status { height: 1; padding: 0 1; color: $foreground; }
-    #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
+    #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1;
+                  scrollbar-color: ansi_bright_black; scrollbar-color-hover: ansi_white;
+                  scrollbar-color-active: ansi_white; scrollbar-background: ansi_default;
+                  scrollbar-background-hover: ansi_default;
+                  scrollbar-background-active: ansi_default; }
     #welcome { width: auto; border: round ansi_bright_black; padding: 0 1; margin-bottom: 1; }
     .echo { margin-top: 1; color: ansi_bright_black; }
     .note { padding-left: 2; color: ansi_bright_black; }
