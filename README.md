@@ -56,7 +56,8 @@ The app looks like a chat in the terminal: what you type and the replies
 scroll up, and you always type into the prompt box at the bottom.
 
 ```
- multitape-tm · 3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules
+ ▐◉═◉▌ multitape-tm   machine  3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules
+───────────────────────────────────────────────────────────────────────────────
 
  > 101+11
  ● ACCEPT '101+11': halted in final state qf after 11 steps
@@ -74,6 +75,11 @@ scroll up, and you always type into the prompt box at the bottom.
 ╰──────────────────────────────────────────────────────────────────────────╯
   / for commands · type a rule or an input · ← → step · ↑ earlier lines · ctrl+q quit
 ```
+
+The header at the top stays put while the transcript scrolls. It shows the
+machine you have now: tapes, alphabet, start and final states, and how many
+rules. The welcome box shows the app's logo, a cassette tape: two reels
+winding a tape back and forth.
 
 What you type decides what happens:
 
