@@ -1,266 +1,597 @@
-"""The clickable terminal app that `mtm` opens.
+"""The terminal-style app: a running transcript above one prompt.
 
-Like plain mode, this is driver code: it reads what the team types, builds the
-States with setNext (through rules.buildMachine), and asks the MultiTapeTM to
-run. The step buttons call the machine's own load() and step(), so what the
-screen shows is always the real machine.
+Type a rule, an input to run, or a /command into the prompt. Clicks work on the
+command menu, the step links, the rules list and the presets list, but every one
+of those also works from the keyboard.
 """
 
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, HorizontalScroll, Vertical
-from textual.widgets import Button, Footer, Header, Input, Label, OptionList, Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from presets import PRESETS, presetRules
 from rules import buildMachine, checkRules, formatRule, parseAlphabet, parseRule
 
-BAD_NAME_MARKS = (" ", ",", "[", "]")
+HINT = "/ for commands · type a rule or an input · ← → step · ↑ earlier lines · ctrl+q quit"
+BAD_NAME_MARKS = (",", "[", "]")
+RULE_MARKS = (" ", ",", "->")
+
+# name: (what to type after it, what it does, completed into the prompt when picked from the menu)
+COMMANDS = {
+    "/help": ("", "show the commands and keys", False),
+    "/tapes": ("<k>", "set the number of tapes", True),
+    "/alphabet": ("<symbols>", "set the input alphabet, like 0 1 +", True),
+    "/start": ("<state>", "set the start state", True),
+    "/final": ("<states>", "set the final states", True),
+    "/rules": ("", "list the rules (click one to edit it)", False),
+    "/delete": ("<n>", "delete rule n", True),
+    "/clear": ("", "delete every rule", False),
+    "/run": ("[input]", "run an input (nothing after it runs the empty string)", True),
+    "/preset": ("[name]", "list or load a ready-made machine", False),
+    "/quit": ("", "leave the app", False),
+}
+
+
+def plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+class Link(Static):
+    """Clickable text in the transcript. It can't take focus, so typing stays in the prompt."""
+
+    def __init__(self, label, onClick, **kwargs):
+        super().__init__(label, markup=False, **kwargs)
+        self.label = label
+        self.onClick = onClick
+
+    def on_click(self, event):
+        event.stop()
+        self.onClick()
+
+
+class Prompt(Input):
+    """The one place you type. With the prompt empty, ← → Home End step through the last run."""
+
+    BINDINGS = [
+        Binding("up", "older", show=False),
+        Binding("down", "newer", show=False),
+        Binding("tab", "complete", show=False),
+        Binding("escape", "dismiss", show=False),
+    ]
+
+    def action_cursor_left(self, select=False):
+        if self.value:
+            super().action_cursor_left(select)
+        else:
+            self.app.step("prev")
+
+    def action_cursor_right(self, select=False):
+        if self.value:
+            super().action_cursor_right(select)
+        else:
+            self.app.step("next")
+
+    def action_home(self, select=False):
+        if self.value:
+            super().action_home(select)
+        else:
+            self.app.step("first")
+
+    def action_end(self, select=False):
+        if self.value:
+            super().action_end(select)
+        else:
+            self.app.step("last")
+
+    def action_older(self):
+        self.app.moveUp()
+
+    def action_newer(self):
+        self.app.moveDown()
+
+    def action_complete(self):
+        self.app.pickHighlighted()
+
+    def action_dismiss(self):
+        self.app.dismiss()
 
 
 class MultitapeApp(App):
-    TITLE = "Multitape TM"
-    SUB_TITLE = "type a machine, run it, step through it"
-    BINDINGS = [Binding("ctrl+q", "quit", "Quit", priority=True)]  # shown in the footer
-
+    TITLE = "multitape-tm"
+    BINDINGS = [
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("pageup", "scroll_transcript(-1)", show=False),
+        Binding("pagedown", "scroll_transcript(1)", show=False),
+    ]
     CSS = """
-    #machine { height: 3; padding: 0 1; }
-    #machine Label { width: auto; padding: 1 1 0 1; }
-    #k { width: 10; }
-    #sigma, #finals { width: 1fr; }
-    #start { width: 16; }
-    #panes { height: 1fr; }
-    #left, #right { width: 1fr; border: round $primary; padding: 0 1; }
-    #rules { height: 1fr; min-height: 4; }
-    .row { height: 3; }
-    .row Button { min-width: 7; margin-right: 1; }
-    #rule, #input { width: 1fr; }
-    #status { height: auto; color: $warning; }
-    #result { height: auto; margin: 1 0; }
-    #tapeview { height: 1fr; }
-    #tapes { width: auto; }
+    #status { height: 1; padding: 0 1; color: $text-muted; }
+    #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
+    #welcome { width: auto; border: round $secondary; padding: 0 1; margin-bottom: 1; }
+    .echo { margin-top: 1; color: $text-muted; }
+    .note { padding-left: 2; color: $text-muted; }
+    .machine { padding-left: 2; }
+    .links { height: 1; padding-left: 4; }
+    .links Link { width: auto; margin-right: 3; }
+    .list { height: auto; padding-left: 4; }
+    Link { color: $secondary; }
+    Link:hover { text-style: underline; }
+    #promptbox { height: 3; border: round $foreground 40%; padding: 0 1; }
+    #caret { width: 2; color: $foreground; }
+    #prompt { background: transparent; }
+    #menu { display: none; height: auto; max-height: 12; border: none; padding: 0 2;
+            background: transparent; }
+    #menu > .option-list--option-highlighted { background: transparent; color: $secondary;
+                                               text-style: bold; }
+    #hint { height: 1; padding: 0 2; color: $text-muted; }
     """
 
     def __init__(self):
         super().__init__()
-        self.rules = {}  # (state, read) -> (next state, write, move), as rules.buildMachine takes
-        self.tm = None
-        self.totalSteps = 0
+        self.k = None
+        self.sigma = ["0", "1"]
+        self.start = "q0"
+        self.finals = []
+        self.rules = {}  # (state, read) -> (next, write, move), in the order they were typed
+        self.tm = None  # the last run's machine, while it still matches the rules
         self.lastInput = ""
-        self._ruleKeys = []  # the rules in list order
-        self._selectedKey = None
-        self._clearArmed = False
+        self.totalSteps = 0
+        self.history = []
+        self.historyIndex = 0
+        self.armed = None  # a /clear or /preset line waiting to be typed again
+        self.runView = None
+        self.stepLinks = None
+        self._recalled = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
-        with Horizontal(id="machine"):
-            yield Label("Tapes")
-            yield Input(id="k", type="integer", placeholder="k")
-            yield Label("Alphabet")
-            yield Input(id="sigma", placeholder="0 1")
-            yield Label("Start")
-            yield Input("q0", id="start")
-            yield Label("Final")
-            yield Input(id="finals", placeholder="qf (space-separated)")
-        with Horizontal(id="panes"):
-            with Vertical(id="left"):
-                yield OptionList(id="rules")
-                yield Input(id="rule", placeholder="q0, [0,B,B] -> q1, [0,0,B], [R,R,S]   or   q0 0BB q1 00B RRS")
-                with Horizontal(classes="row"):
-                    yield Button("Add", id="add", variant="primary")
-                    yield Button("Delete", id="delete")
-                    yield Button("Clear all", id="clear", variant="error")
-                yield Static("", id="status", markup=False)
-            with Vertical(id="right"):
-                with Horizontal(classes="row"):
-                    yield Input(id="input", placeholder="input string (leave empty for the empty string)")
-                    yield Button("Run", id="run", variant="success")
-                yield Static("", id="result", markup=False)
-                with HorizontalScroll(id="tapeview"):
-                    yield Static("", id="tapes", markup=False)
-                with Horizontal(classes="row"):
-                    yield Button("|<", id="first")
-                    yield Button("<", id="prev")
-                    yield Button(">", id="next")
-                    yield Button(">|", id="last")
-        yield Footer()
+        yield Static(id="status", markup=False)
+        with VerticalScroll(id="transcript", can_focus=False):
+            yield Static(self._welcome(), id="welcome")
+        with Horizontal(id="promptbox"):
+            yield Static(">", id="caret")
+            yield Prompt(placeholder="type a rule, an input to run, or / for commands",
+                         id="prompt", compact=True)
+        menu = OptionList(id="menu")
+        menu.can_focus = False
+        yield menu
+        yield Static(HINT, id="hint", markup=False)
 
     def on_mount(self):
-        self.query_one("#left").border_title = "Rules  (blank is B, moves are L R S)"
-        self.query_one("#right").border_title = "Run"
-        self.query_one("#k", Input).focus()
-        # A button ignores clicks while its press effect shows; turn the effect off so
-        # quick clicks on > (one step each) are never dropped.
-        for button in self.query(Button):
-            button.active_effect_duration = 0
+        self.theme = "ansi-dark"
+        self._showStatus()
+        self.prompt.focus()
 
-    # ---- events -------------------------------------------------------
+    @property
+    def prompt(self):
+        return self.query_one("#prompt", Prompt)
 
-    def on_button_pressed(self, event: Button.Pressed):
-        action = event.button.id
-        if action != "clear":
-            self._clearArmed = False
-        handlers = {
-            "add": self.addRule, "delete": self.deleteRule, "clear": self.clearRules,
-            "run": self.runInput, "first": self.toFirst, "prev": self.toPrevious,
-            "next": self.toNext, "last": self.toLast,
-        }
-        self._safely(handlers[action])
+    @property
+    def menu(self):
+        return self.query_one("#menu", OptionList)
 
-    def on_input_submitted(self, event: Input.Submitted):
-        if event.input.id == "rule":
-            self._safely(self.addRule)
-        elif event.input.id == "input":
-            self._safely(self.runInput)
+    # ---- the transcript -------------------------------------------------
 
-    def on_input_changed(self, event: Input.Changed):
-        if event.input.id in ("k", "sigma", "start", "finals"):
-            self._forgetRun()
+    def _welcome(self):
+        text = Text()
+        text.append("✻ ", style="bold")
+        text.append("multitape-tm", style="bold")
+        text.append(": type a k-tape Turing machine, then run it step by step\n\n")
+        text.append("  /tapes 2 to start, /preset for a ready-made machine, /help for everything")
+        return text
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected):
-        key = self._ruleKeys[event.option_index]
-        self._selectedKey = key
-        self.query_one("#rule", Input).value = formatRule(*key, *self.rules[key])
-        self._say(f"rule {event.option_index + 1} selected: edit it and press Add, or press Delete")
+    def _add(self, widget):
+        transcript = self.query_one("#transcript", VerticalScroll)
+        transcript.mount(widget)
+        self.call_after_refresh(transcript.scroll_end, animate=False)
+        return widget
 
-    def _safely(self, handler):
-        """Never let a mistake crash the app during the demo."""
+    def _reply(self, head, details=(), good=True):
+        text = Text()
+        text.append("● ", style="green" if good else "red")
+        text.append(head)
+        for n, line in enumerate(details):
+            text.append("\n  " + ("⎿ " if n == 0 else "  ") + line)
+        return self._add(Static(text, markup=False))
+
+    def _error(self, head, details=()):
+        return self._reply(head, details, good=False)
+
+    def _note(self, message):
+        return self._add(Static(message, classes="note", markup=False))
+
+    def _hint(self, message):
+        self.query_one("#hint", Static).update(message)
+
+    def _showStatus(self):
+        parts = [
+            "multitape-tm",
+            plural(self.k, "tape") if self.k else "tapes not set",
+            "alphabet " + " ".join(self.sigma),
+            "start " + self.start,
+            "final " + (" ".join(self.finals) or "none"),
+            plural(len(self.rules), "rule"),
+        ]
+        self.query_one("#status", Static).update(" · ".join(parts))
+
+    # ---- the prompt -----------------------------------------------------
+
+    def on_input_changed(self, event):
+        self._hint(HINT)
+        if event.value == self._recalled:
+            return  # a line brought back with ↑ doesn't open the menu
+        self._recalled = None
+        self._showMenu(event.value)
+
+    def on_input_submitted(self, event):
+        event.stop()
+        if self.menu.display and self.menu.highlighted is not None:
+            name = self.menu.get_option_at_index(self.menu.highlighted).id
+            if event.value.strip() != name:
+                self.pick(name)
+                return
+        self._setPrompt("")
+        self.submit(event.value)
+
+    def on_option_list_option_selected(self, event):
+        event.stop()
+        self.pick(event.option.id)
+
+    def _setPrompt(self, value, recalled=False):
+        self._recalled = value if recalled else None
+        self.prompt.value = value
+        self.prompt.cursor_position = len(value)
+        self._showMenu("" if recalled else value)
+
+    def _showMenu(self, value):
+        menu = self.menu
+        matches = []
+        if value.startswith("/") and " " not in value:
+            matches = [name for name in COMMANDS if name.startswith(value)]
+        menu.clear_options()
+        if matches:
+            menu.add_options([Option(self._menuLine(name), id=name) for name in matches])
+            menu.highlighted = 0
+        menu.display = bool(matches)
+        self.query_one("#hint", Static).display = not matches
+
+    def _menuLine(self, name):
+        argument, about, _ = COMMANDS[name]
+        text = Text(f"{name} {argument}".ljust(22))
+        text.append(about, style="dim")
+        return text
+
+    def pick(self, name):
+        """A command picked from the menu: complete it if it needs a value, otherwise run it."""
+        if COMMANDS[name][2]:
+            self._setPrompt(name + " ")
+        else:
+            self._setPrompt("")
+            self.submit(name)
+
+    def pickHighlighted(self):
+        if self.menu.display and self.menu.highlighted is not None:
+            self.pick(self.menu.get_option_at_index(self.menu.highlighted).id)
+
+    def moveUp(self):
+        if self.menu.display:
+            self.menu.action_cursor_up()
+        elif self.historyIndex > 0:
+            self.historyIndex -= 1
+            self._setPrompt(self.history[self.historyIndex], recalled=True)
+
+    def moveDown(self):
+        if self.menu.display:
+            self.menu.action_cursor_down()
+        elif self.historyIndex < len(self.history) - 1:
+            self.historyIndex += 1
+            self._setPrompt(self.history[self.historyIndex], recalled=True)
+        else:
+            self.historyIndex = len(self.history)
+            self._setPrompt("")
+
+    def dismiss(self):
+        if self.menu.display:
+            self._showMenu("")
+        else:
+            self._setPrompt("")
+
+    def action_scroll_transcript(self, direction):
+        transcript = self.query_one("#transcript", VerticalScroll)
+        if direction < 0:
+            transcript.scroll_page_up()
+        else:
+            transcript.scroll_page_down()
+
+    # ---- what a typed line does -----------------------------------------
+
+    def submit(self, line):
+        line = line.strip()
+        if not line:
+            return
+        if not self.history or self.history[-1] != line:
+            self.history.append(line)
+        self.historyIndex = len(self.history)
+        self._add(Static("> " + line, classes="echo", markup=False))
+        armed, self.armed = self.armed, None
         try:
-            handler()
-        except Exception as error:
-            self._say(f"internal error: {error}")
+            if line.startswith("/"):
+                self._command(line, armed)
+            elif any(mark in line for mark in RULE_MARKS):
+                self.addRule(line)
+            else:
+                self.runInput(line)
+        except Exception as error:  # never let a mistake crash the app during the demo
+            self._error(f"internal error: {error}")
 
-    def _say(self, message):
-        self.query_one("#status", Static).update(message)
+    def _command(self, line, armed):
+        name, _, argument = line.partition(" ")
+        if name not in COMMANDS:
+            self._error(f"unknown command {name}", ["/help lists the commands"])
+            return
+        getattr(self, "do" + name[1:].capitalize())(argument.strip(), armed)
 
-    # ---- rules --------------------------------------------------------
+    def _putBack(self, line):
+        self._setPrompt(line)
 
-    def _tapes(self):
-        text = self.query_one("#k", Input).value.strip()
-        if not text.isdigit() or int(text) < 1:
-            raise ValueError("set the number of tapes first (a whole number, 1 or more)")
-        return int(text)
+    def _machineChanged(self):
+        """The rules or settings changed: the last run no longer matches the machine."""
+        self._showStatus()
+        if self.tm is not None:
+            self.tm = None
+            self._dropStepLinks()
+            self._note("the machine changed: run an input again to step through it")
 
-    def addRule(self):
-        box = self.query_one("#rule", Input)
-        if not box.value.strip():
-            self._say("type a rule first")
+    def _dropStepLinks(self):
+        if self.stepLinks is not None:
+            self.stepLinks.remove()
+            self.stepLinks = None
+
+    # ---- rules ----------------------------------------------------------
+
+    def _needTapes(self, line=None):
+        if self.k:
+            return False
+        self._error("set the number of tapes first, like /tapes 2",
+                    ["or /preset loads a ready-made machine"])
+        if line is not None:
+            self._putBack(line)
+        return True
+
+    def addRule(self, line):
+        if self._needTapes(line):
             return
         try:
-            state, read, nextName, write, move = parseRule(box.value, self._tapes())
+            state, read, nextName, write, move = parseRule(line, self.k)
         except ValueError as error:
-            self._say(str(error))
+            self._error(str(error), ["fix the rule in the prompt and press Enter"])
+            self._putBack(line)
             return
-        replaced = (state, read) in self.rules
-        self.rules[(state, read)] = (nextName, write, move)
-        self._say(f"{'replaced' if replaced else 'added'}: {formatRule(state, read, nextName, write, move)}")
-        box.value = ""
-        self._selectedKey = None
-        self._showRules()
+        key = (state, read)
+        replaced = key in self.rules
+        self.rules[key] = (nextName, write, move)
+        number = list(self.rules).index(key) + 1
+        verb = "replaced" if replaced else "added"
+        self._reply(f"{verb} rule {number}  {formatRule(state, read, nextName, write, move)}")
+        self._machineChanged()
 
-    def deleteRule(self):
-        if self._selectedKey not in self.rules:
-            self._say("click a rule in the list first, then press Delete")
+    def _ruleText(self, key):
+        return formatRule(*key, *self.rules[key])
+
+    def doHelp(self, argument, armed):
+        lines = [f"{name} {argument}".ljust(22) + about
+                 for name, (argument, about, _) in COMMANDS.items()]
+        lines += [
+            "",
+            "a line with spaces is a rule:  q0 0B q1 01 RS  or  q0, [0,B] -> q1, [0,1], [R,S]",
+            "  (B is the blank; moves are L, R or S; retyping a rule's left side replaces it)",
+            "any other line runs as an input:  101+11",
+            "",
+            "keys: ← → Home End step through the last run while the prompt is empty",
+            "      ↑ ↓ earlier lines · Tab completes a command · PgUp PgDn scroll · Ctrl+Q quits",
+        ]
+        self._reply("commands:", lines)
+
+    def doRules(self, argument, armed):
+        if not self.rules:
+            self._reply("no rules yet", ["type one, like q0 0B q1 01 RS"])
             return
-        removed = self.rules.pop(self._selectedKey)
-        self._say(f"deleted: {formatRule(*self._selectedKey, *removed)}")
-        self._selectedKey = None
-        self._showRules()
+        self._reply(f"{plural(len(self.rules), 'rule')} (click one to edit it in the prompt)")
+        links = [Link(f"{n:>3}  {self._ruleText(key)}", self._editer(key))
+                 for n, key in enumerate(self.rules, 1)]
+        self._add(VerticalScroll(*links, classes="list", can_focus=False))
 
-    def clearRules(self):
-        if not self._clearArmed:
-            self._clearArmed = True
-            self._say("press Clear all again to remove every rule")
+    def _editer(self, key):
+        return lambda: self._setPrompt(self._ruleText(key)) if key in self.rules else None
+
+    def doDelete(self, argument, armed):
+        if not argument.isdigit():
+            self._error("type the rule's number, like /delete 2", ["/rules shows the numbers"])
             return
-        self._clearArmed = False
-        self.rules.clear()
-        self._selectedKey = None
-        self._showRules()
-        self._say("all rules removed")
+        number = int(argument)
+        if not 1 <= number <= len(self.rules):
+            self._error(f"there is no rule {number}",
+                        [f"there are {plural(len(self.rules), 'rule')}; /rules lists them"])
+            return
+        key = list(self.rules)[number - 1]
+        text = self._ruleText(key)
+        del self.rules[key]
+        self._reply(f"deleted rule {number}  {text}")
+        self._machineChanged()
 
-    def _showRules(self):
-        self._forgetRun()
-        self._ruleKeys = list(self.rules)
-        ruleList = self.query_one("#rules", OptionList)
-        ruleList.clear_options()
-        ruleList.add_options(
-            Option(Text(f"{n:>2}  {formatRule(*key, *self.rules[key])}"))
-            for n, key in enumerate(self._ruleKeys, start=1)
-        )
+    def doClear(self, argument, armed):
+        if not self.rules:
+            self._reply("there are no rules to delete")
+            return
+        if armed != "/clear":
+            self.armed = "/clear"
+            self._error(f"this deletes all {plural(len(self.rules), 'rule')}",
+                        ["type /clear again to do it"])
+            return
+        self.rules = {}
+        self._reply("all rules deleted")
+        self._machineChanged()
 
-    # ---- running ------------------------------------------------------
+    # ---- settings -------------------------------------------------------
 
-    def runInput(self):
-        w = self.query_one("#input", Input).value.strip()
+    def doTapes(self, argument, armed):
+        if not argument:
+            self._reply(plural(self.k, "tape") if self.k else "tapes not set",
+                        ["change it with /tapes 2"])
+            return
+        if not argument.isdigit() or int(argument) < 1:
+            self._error("the number of tapes must be a whole number, 1 or more")
+            return
+        self.k = int(argument)
+        self._reply(plural(self.k, "tape"))
+        self._machineChanged()
+
+    def doAlphabet(self, argument, armed):
+        if not argument:
+            self._reply("alphabet " + " ".join(self.sigma), ["change it with /alphabet 0 1 +"])
+            return
         try:
-            k = self._tapes()
-            sigma = parseAlphabet(self.query_one("#sigma", Input).value)
-            start = self.query_one("#start", Input).value.strip()
-            if not start or any(mark in start for mark in BAD_NAME_MARKS):
-                raise ValueError("type the start state's name (no spaces, commas or brackets)")
-            finals = self.query_one("#finals", Input).value.split()
-            checkRules(self.rules, k)
+            self.sigma = parseAlphabet(argument)
         except ValueError as error:
-            self._say(str(error))
+            self._error(str(error))
             return
-        tm = buildMachine(k, sigma, start, finals, self.rules)
+        self._reply("alphabet " + " ".join(self.sigma))
+        self._machineChanged()
+
+    def _badName(self, name):
+        return any(mark in name for mark in BAD_NAME_MARKS)
+
+    def doStart(self, argument, armed):
+        if not argument:
+            self._reply("start " + self.start, ["change it with /start q0"])
+            return
+        if " " in argument or self._badName(argument):
+            self._error("one start state with no spaces, commas or brackets, like /start q0")
+            return
+        self.start = argument
+        self._reply("start " + self.start)
+        self._machineChanged()
+
+    def doFinal(self, argument, armed):
+        if not argument:
+            self._reply("final " + (" ".join(self.finals) or "none"),
+                        ["change it with /final qf (several: /final q2 q3)"])
+            return
+        names = argument.split()
+        if any(self._badName(name) for name in names):
+            self._error("state names can't have commas or brackets")
+            return
+        self.finals = names
+        self._reply("final " + " ".join(self.finals))
+        self._machineChanged()
+
+    def doQuit(self, argument, armed):
+        self.exit()
+
+    # ---- presets --------------------------------------------------------
+
+    def doPreset(self, argument, armed):
+        if not argument:
+            self._reply("presets (click one to load it)")
+            links = [Link(f"{name}  {preset['title']}", self._loader(name))
+                     for name, preset in PRESETS.items()]
+            self._add(VerticalScroll(*links, classes="list", can_focus=False))
+            return
+        if argument not in PRESETS:
+            self._error(f"there is no preset called {argument}", ["/preset lists them"])
+            return
+        line = f"/preset {argument}"
+        if self.rules and armed != line:
+            self.armed = line
+            self._error(f"this replaces your {plural(len(self.rules), 'rule')}",
+                        [f"type /preset {argument} again to do it"])
+            return
+        preset = PRESETS[argument]
+        self.k, self.sigma = preset["k"], list(preset["sigma"])
+        self.start, self.finals = preset["start"], list(preset["finals"])
+        self.rules = presetRules(argument)
+        self._reply(f"loaded {argument}: {preset['title']}",
+                    [f"{plural(len(self.rules), 'rule')}, {plural(self.k, 'tape')}: "
+                     f"x+y on tape 1, x copied to tape 2, the sum written on tape 3",
+                     f"try: {preset['sample']}"])
+        self._machineChanged()
+
+    def _loader(self, name):
+        return lambda: self.submit(f"/preset {name}")
+
+    # ---- running and stepping -------------------------------------------
+
+    def doRun(self, argument, armed):
+        self.runInput(argument)
+
+    def runInput(self, w):
+        if self._needTapes():
+            return
+        try:
+            checkRules(self.rules, self.k)
+        except ValueError as error:
+            self._error(str(error), ["fix that rule, or change /tapes"])
+            return
+        tm = buildMachine(self.k, self.sigma, self.start, self.finals, self.rules)
+        self._dropStepLinks()
+        self.tm = None
+        if not tm.load(w):
+            self._error(f"REJECT '{w}': {tm.haltReason}")
+            return
         accepted = tm.deltaHat(w)
+        verdict = "ACCEPT" if accepted else "REJECT"
+        tapes = [f"tape {i + 1}  {tm.tapeContents(i) or '(blank)'}" for i in range(tm.k)]
+        self._reply(f"{verdict} '{w}': {tm.haltReason}", tapes, good=accepted)
         self.tm, self.lastInput, self.totalSteps = tm, w, tm.steps
-        lines = [f"{'ACCEPT' if accepted else 'REJECT'} '{w}': {tm.haltReason}"]
-        lines += [f"tape {i + 1}: {tm.tapeContents(i)}" for i in range(tm.k)]
-        self.query_one("#result", Static).update("\n".join(lines))
-        self._say("use |<  <  >  >| to walk through the run")
+        self.runView = self._add(Static(classes="machine", markup=False))
+        self.stepLinks = self._add(Horizontal(
+            Link("‹ first", lambda: self.step("first")),
+            Link("‹ prev", lambda: self.step("prev")),
+            Link("next ›", lambda: self.step("next")),
+            Link("last ›", lambda: self.step("last")),
+            Static("or ← → Home End with the prompt empty", classes="note", markup=False),
+            classes="links",
+        ))
         self._showMachine()
 
-    def _forgetRun(self):
-        """The machine changed, so the last run no longer shows it: drop the run."""
-        if self.tm is None:
+    def step(self, where):
+        """Walk the last run: the machine really steps again, it is not a recording."""
+        tm = self.tm
+        if tm is None:
+            self._hint("run an input first, then ← → step through it")
             return
-        self.tm = None
-        self.query_one("#result", Static).update("the machine changed: press Run to run it again")
-        self.query_one("#tapes", Static).update("")
-
-    def _needRun(self):
-        if self.tm is None:
-            self._say("run an input first")
-            return True
-        return False
-
-    def toFirst(self):
-        if not self._needRun():
-            self.tm.load(self.lastInput)
+        try:
+            if where == "first":
+                tm.load(self.lastInput)
+            elif where == "prev":
+                target = max(tm.steps - 1, 0)
+                tm.load(self.lastInput)
+                for _ in range(target):
+                    tm.step()
+            elif where == "next":
+                if tm.halted:
+                    self._hint("the machine has halted: ← steps back, Home goes to the start")
+                tm.step()
+            else:
+                tm.deltaHat(self.lastInput)
+            if tm.steps == self.totalSteps and not tm.halted:
+                tm.step()  # no rule fits here, so this only records why it halts
             self._showMachine()
-
-    def toPrevious(self):
-        if not self._needRun():
-            target = max(self.tm.steps - 1, 0)
-            self.tm.load(self.lastInput)
-            for _ in range(target):
-                self.tm.step()
-            self._showMachine()
-
-    def toNext(self):
-        if not self._needRun():
-            if not self.tm.step():
-                self._say(f"halted: {self.tm.haltReason}")
-            self._showMachine()
-
-    def toLast(self):
-        if not self._needRun():
-            self.tm.deltaHat(self.lastInput)
-            self._showMachine()
+        except Exception as error:
+            self._error(f"internal error: {error}")
 
     def _showMachine(self):
         tm = self.tm
         text = Text()
-        text.append(f"step {tm.steps} / {self.totalSteps}    state {tm.state.name}", style="bold")
+        text.append(f"step {tm.steps}/{self.totalSteps} · state {tm.state.name}", style="bold")
         if tm.halted:
-            text.append("    (halted)", style="italic")
+            text.append(" · halted, " + ("accepted" if tm.accepted else "rejected"), style="dim")
         for i in range(tm.k):
-            text.append(f"\ntape {i + 1}   ")
+            text.append(f"\n  tape {i + 1}   ")
             for j, symbol in enumerate(tm.tape[i]):
                 if j == tm.tapeHead[i]:
                     text.append(f"[{symbol}]", style="bold reverse")
                 else:
                     text.append(f" {symbol} ")
-        self.query_one("#tapes", Static).update(text)
+        self.runView.update(text)
