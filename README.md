@@ -1,7 +1,52 @@
+<div align="center">
+
+```
+▗▄▄▄▄▄▄▄▖
+▐ ◉═══◉ ▌
+▐▄▟███▙▄▌
+```
+
 # multitape-tm
 
-A multitape Turing machine you type in and watch run, step by step.
+**Type in a k-tape Turing machine, run it, and watch every head move, one step at a time.**
+
+A terminal app in the style of a chat, with a plain-prompt mode as backup.
 CMSC 141 final project, section XII (Multitape TM).
+
+</div>
+
+![The app after loading the binary adder, running 101+11 and stepping to step 5 of 11](docs/images/app.svg)
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Setup](#setup)
+- [Typing a machine](#typing-a-machine)
+- [The app](#the-app)
+- [Presets](#presets)
+- [Plain mode](#plain-mode)
+- [What the result means](#what-the-result-means)
+- [How it works, in plain words](#how-it-works-in-plain-words)
+- [Project layout](#project-layout)
+- [Run the tests](#run-the-tests)
+
+## Quick start
+
+```
+py -m pip install -e .
+mtm
+```
+
+Then, in the app:
+
+```
+/preset add-any      load the binary adder (3 tapes, 33 rules)
+101+11               run it: ACCEPT, and tape 3 holds the sum 1000
+                     press Home, then → to step through it head by head
+```
+
+To type your own machine, start with `/tapes 2`, then type one rule per line.
+`/help` lists everything.
 
 ## Setup
 
@@ -211,13 +256,28 @@ off either end, so they act infinite.
 
 Everything that belongs to one particular machine happens outside the classes.
 `rules.py` reads the rules you type, makes the `State`s and wires them with
-`setNext`, then builds the `MultiTapeTM`. `presets.py` holds the built-in preset
-machines as the same typed rule lines, and saves and loads your own. `tui.py` (the app) and `plain.py`
-(plain mode) are the two screens over it, and `main.py` picks one.
+`setNext`, then builds the `MultiTapeTM`. `presets.py` holds the built-in
+preset machines as the same typed rule lines, and saves and loads your own.
+`tui.py` (the app) and `plain.py` (plain mode) are the two screens over it, and
+`main.py` picks one.
 
 Stepping in the app is the real machine stepping again, not a replay of a
 recording: → calls `step()` once, and ← loads the input and steps one fewer
 time.
+
+## Project layout
+
+```
+multitape_tm.py      State and MultiTapeTM: the machine itself, nothing machine-specific
+rules.py             reads typed rules, builds the States and the machine
+presets.py           built-in presets, and saving/loading your own
+tui.py               the app (Textual)
+plain.py             plain mode (standard library only)
+main.py              the mtm command: picks the app or plain mode
+saved-presets.json   your saved presets (created when you save one)
+tests/               unittest suite
+docs/                design notes, plans and the README screenshot
+```
 
 ## Run the tests
 
