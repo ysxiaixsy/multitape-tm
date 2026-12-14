@@ -11,8 +11,8 @@ You need Python 3.10 or newer. From this folder:
 py -m pip install -e .
 ```
 
-This installs [Textual](https://textual.textualize.io/) (for the clickable app)
-and adds the `mtm` command.
+This installs [Textual](https://textual.textualize.io/) (for the app) and adds
+the `mtm` command.
 
 On Windows use `py`, not `python`: `python` may run a different Python (for
 example MSYS2's) that has no pip.
@@ -21,7 +21,7 @@ example MSYS2's) that has no pip.
 
 | Command | What opens |
 |---|---|
-| `mtm` | The clickable app, full screen in the terminal |
+| `mtm` | The app: a transcript with one prompt, full screen in the terminal |
 | `mtm --plain` | Plain mode: simple typed prompts, no mouse needed |
 | `py main.py` | The same as `mtm`, if the `mtm` command isn't found |
 
@@ -31,8 +31,9 @@ with Ctrl+Q.
 
 ## Typing a machine
 
-Fill in the top row: the number of tapes, the input alphabet (symbols
-separated by spaces; empty means `0 1`), the start state and the final states.
+First set the machine up with commands: `/tapes 3`, `/alphabet 0 1 +`
+(symbols separated by spaces; it starts as `0 1`), `/start q0` (it starts as
+`q0`) and `/final qf`. Or load a [preset](#presets).
 
 Then type one rule per line. Each rule is one transition
 δ(q, [X1..Xk]) = (p, [Y1..Yk], [D1..Dk]), in either form:
@@ -51,31 +52,89 @@ write `0`, `0`, `B`, and move the heads right, right, and stay.
 
 ## The app
 
+The app looks like a chat in the terminal: what you type and the replies
+scroll up, and you always type into the prompt box at the bottom.
+
 ```
-┌ Tapes [2]  Alphabet [0 1]  Start [q0]  Final [qf] ─────────────────────┐
-├ Rules ─────────────────────────────┬ Run ─────────────────────────────┤
-│  1  q0, [0,B] -> q0, [0,0], [R,R]  │ [0110            ]  (Run)        │
-│  2  q0, [1,B] -> q0, [1,1], [R,R]  │ ACCEPT '0110': halted in final   │
-│  3  q0, [B,B] -> qf, [B,B], [S,S]  │   state qf after 5 steps         │
-│                                    │ tape 1: 0110                     │
-│ [rule box                       ]  │ tape 2: 0110                     │
-│ (Add) (Delete) (Clear all)         │ step 2 / 5    state q0           │
-│ messages and errors show here      │ tape 1   B  B  0  1 [1] 0  B  B  │
-│                                    │ tape 2   B  B  0  1 [B] B  B     │
-│                                    │ (|<) (<) (>) (>|)                │
-└────────────────────────────────────┴──────────────────────────────────┘
+ multitape-tm · 3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules
+
+ > 101+11
+ ● ACCEPT '101+11': halted in final state qf after 11 steps
+   ⎿ tape 1  101+11
+     tape 2  101
+     tape 3  1000
+   step 4/11 · state qy
+     tape 1    B  B  1  0  1  + [1] 1  B  B
+     tape 2    B  B  1  0 [1] B  B  B  B  B
+     tape 3    B  B [B] B  B  B  B  B  B  B
+     ‹ first   ‹ prev   next ›   last ›     or ← → Home End with the prompt empty
+
+╭──────────────────────────────────────────────────────────────────────────╮
+│ > _                                                                      │
+╰──────────────────────────────────────────────────────────────────────────╯
+  / for commands · type a rule or an input · ← → step · ↑ earlier lines · ctrl+q quit
 ```
 
-- **Add**, or Enter in the rule box, adds the rule. A bad rule stays in the box
-  with the reason underneath, so you can fix it.
-- **Click a rule** to load it back into the box, so you can edit and re-add it,
-  or press **Delete** to remove it. **Clear all** needs two presses.
-- **Run**, or Enter in the input box, runs the machine on the input. Leave
-  the box empty to run the empty string.
-- **|<  <  >  >|** walk through the run: to the start, one step back, one step
-  forward, to the end. Each head's cell is highlighted.
+What you type decides what happens:
 
-Plain mode (`mtm --plain`) asks the same questions one at a time, then shows a
+- **A line with spaces, commas or `->` is a rule.** It is added, or it replaces
+  the rule with the same state and symbols read. A bad rule says why and stays
+  in the prompt so you can fix it.
+- **Any other line is an input** and runs right away. `/run` alone runs the
+  empty string.
+- **A line starting with `/` is a command.** Typing `/` opens a menu of
+  commands under the prompt. ↑ ↓ move through it, and Enter or Tab picks one.
+
+| Command | What it does |
+|---|---|
+| `/help` | Lists the commands and keys |
+| `/tapes 3` | Sets the number of tapes |
+| `/alphabet 0 1 +` | Sets the input alphabet |
+| `/start q0` | Sets the start state |
+| `/final qf` | Sets the final states (several: `/final q2 q3`) |
+| `/rules` | Lists the rules with their numbers |
+| `/delete 2` | Deletes rule 2 |
+| `/clear` | Deletes every rule (type it twice) |
+| `/run 101+11` | Runs an input; `/run` alone runs the empty string |
+| `/preset` | Lists the presets; `/preset add-any` loads one |
+| `/quit` | Leaves the app (so does Ctrl+Q) |
+
+After a run, with the prompt empty, **← and →** step the machine back and
+forward, and **Home** and **End** jump to the start and the end. Each head's
+cell is highlighted. **↑ and ↓** bring back earlier lines, and **PgUp and
+PgDn** scroll the transcript.
+
+The mouse is optional: you can click a command in the menu, click
+`‹ first ‹ prev next › last ›`, click a rule in `/rules` to put it back in
+the prompt for editing, and click a preset in `/preset` to load it. Clicks
+never take the keyboard away from the prompt.
+
+Changing a rule or a setting after a run freezes that run, because it no
+longer matches the machine. Run the input again to step through it.
+
+## Presets
+
+Two ready-made machines. Load one with `/preset add-same` or
+`/preset add-any`, then type an input such as `101+11`.
+
+| Preset | What it does | Rules |
+|---|---|---|
+| `add-same` | Binary addition when both numbers have the same number of bits (`101+011`) | 21 |
+| `add-any` | Binary addition for any lengths (`101+11`) | 33 |
+
+Both take `x+y` on tape 1, with each number at least 1 bit. They copy x
+onto tape 2, run to the end of y, then add right to left and write the sum on
+tape 3. `add-same` rejects numbers of different lengths. Both reject a
+missing number (`1+`), no `+` and two `+`.
+
+Loading a preset replaces your rules. If you have rules, type the
+`/preset` line twice. A loaded preset's rules are ordinary rules, so you can
+edit them.
+
+## Plain mode
+
+Plain mode (`mtm --plain`) is the backup: it needs nothing but Python and no
+mouse. It asks for the machine one question at a time, then shows a
 menu: `r` run, `a` add/replace rules, `d` delete a rule, `t` table, `s` steps
 on/off, `n` new machine, `q` quit. At `input>`, type `-` for the empty string.
 
@@ -115,8 +174,13 @@ off either end, so they act infinite.
 
 Everything that belongs to one particular machine happens outside the classes.
 `rules.py` reads the rules you type, makes the `State`s and wires them with
-`setNext`, then builds the `MultiTapeTM`. `tui.py` (the app) and `plain.py`
+`setNext`, then builds the `MultiTapeTM`. `presets.py` holds the preset
+machines as the same typed rule lines. `tui.py` (the app) and `plain.py`
 (plain mode) are the two screens over it, and `main.py` picks one.
+
+Stepping in the app is the real machine stepping again, not a replay of a
+recording: → calls `step()` once, and ← loads the input and steps one fewer
+time.
 
 ## Run the tests
 
@@ -126,3 +190,5 @@ py -m unittest discover -s tests -v
 
 `tests/test_lesson_machines.py` runs whole machines: a 3-tape binary adder and
 a unary copy. They are our own, not the lesson 4.2 versions.
+`tests/test_presets.py` checks both preset adders' sums and the inputs they
+reject.
