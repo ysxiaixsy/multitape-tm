@@ -253,7 +253,8 @@ class MultitapeApp(App):
 
     def _showStatus(self):
         """multitape-tm · 3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules"""
-        text = Text("multitape-tm", style="bold")
+        text = Text()
+        text.append("multitape-tm", style="bold")
 
         def part(*pieces):
             text.append(" · ", style=GREY)

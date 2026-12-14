@@ -383,7 +383,6 @@ class AppTest(unittest.TestCase):
         text = self.app.query_one("#status", Static).content
         self.assertEqual(self.coloured(text, "yellow"), ["s", "t", "u"])
 
-    @unittest.expectedFailure
     @withApp
     async def test_only_the_app_name_is_bold_on_the_status_line(self):
         text = self.app.query_one("#status", Static).content
