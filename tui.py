@@ -47,6 +47,23 @@ COMMAND = "bright_cyan"
 COMMAND_PATTERN = r"(?<![\w/])/[a-z]+"
 
 
+# The app's mascot: a cassette tape, two reels winding one tape back and forth.
+LOGO_BODY = "bright_yellow"  # not yellow, which means a state name
+LOGO = "▗▄▄▄▄▄▄▄▖\n▐ ◉═══◉ ▌\n▐▄▟███▙▄▌"
+
+
+def logoText():
+    text = Text()
+    for char in LOGO:
+        if char == "◉":
+            text.append(char, style="bold white")
+        elif char == "═":
+            text.append(char, style=GREY)
+        else:
+            text.append(char, style=LOGO_BODY)
+    return text
+
+
 def plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
@@ -147,13 +164,17 @@ class MultitapeApp(App):
         Binding("pagedown", "scroll_transcript(1)", show=False),
     ]
     CSS = """
-    #status { height: 1; padding: 0 1; color: $foreground; }
+    #status { height: 2; padding: 0 1; color: $foreground;
+              border-bottom: solid ansi_bright_black; }
     #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1;
                   scrollbar-color: ansi_bright_black; scrollbar-color-hover: ansi_white;
                   scrollbar-color-active: ansi_white; scrollbar-background: ansi_default;
                   scrollbar-background-hover: ansi_default;
                   scrollbar-background-active: ansi_default; }
-    #welcome { width: auto; border: round ansi_bright_black; padding: 0 1; margin-bottom: 1; }
+    #welcome { width: auto; height: auto; border: round ansi_bright_black; padding: 0 1;
+               margin: 1 0; }
+    #logo { width: auto; margin-right: 2; }
+    #welcome-text { width: auto; }
     .echo { margin-top: 1; color: ansi_bright_black; }
     .note { padding-left: 2; color: ansi_bright_black; }
     .machine { padding-left: 2; }
@@ -193,7 +214,9 @@ class MultitapeApp(App):
     def compose(self) -> ComposeResult:
         yield Static(id="status", markup=False)
         with VerticalScroll(id="transcript", can_focus=False):
-            yield Static(self._welcome(), id="welcome")
+            with Horizontal(id="welcome"):
+                yield Static(logoText(), id="logo", markup=False)
+                yield Static(self._welcome(), id="welcome-text", markup=False)
         with Horizontal(id="promptbox"):
             yield Static(">", id="caret")
             yield Prompt(placeholder="type a rule, an input to run, or / for commands",
@@ -220,11 +243,10 @@ class MultitapeApp(App):
 
     def _welcome(self):
         text = Text()
-        text.append("✻ ", style="bold green")
         text.append("multitape-tm", style="bold")
-        text.append(": type a k-tape Turing machine, then run it step by step\n\n")
-        text.append("  /tapes 2 to start, /preset for a ready-made machine, /help for everything",
-                    style=GREY)
+        text.append(": type a k-tape Turing machine, then run it step by step\n")
+        text.append("/tapes 2 to start, or /preset for a ready-made machine\n", style=GREY)
+        text.append("/help lists everything", style=GREY)
         text.highlight_regex(COMMAND_PATTERN, COMMAND)
         return text
 
@@ -256,12 +278,17 @@ class MultitapeApp(App):
         self.query_one("#hint", Static).update(message)
 
     def _showStatus(self):
-        """multitape-tm · 3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules"""
+        """The header: multitape-tm  machine  3 tapes · alphabet 0 1 + · start q0 · ..."""
         text = Text()
+        text.append("▐◉═◉▌ ", style=LOGO_BODY)
         text.append("multitape-tm", style="bold")
+        text.append("   machine  ", style=GREY)
+        first = [True]
 
         def part(*pieces):
-            text.append(" · ", style=GREY)
+            if not first[0]:
+                text.append(" · ", style=GREY)
+            first[0] = False
             for piece, style in pieces:
                 text.append(piece, style=style)
 
