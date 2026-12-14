@@ -176,6 +176,29 @@ class AppTest(unittest.TestCase):
         await self.pilot.pause()
         self.assertIn("Quit", [key.description for key in self.app.query("FooterKey")])
 
+    @unittest.expectedFailure  # fixed in the next commit
+    @withApp
+    async def test_changing_a_rule_after_a_run_asks_for_a_new_run(self):
+        await self.enterCopyMachine()
+        self.set("input", "01")
+        await self.click("run")
+        await self.typeRule("q0 BB qf BB SR")
+        self.assertIsNone(self.app.tm)
+        self.assertIn("press Run", self.shown("result"))
+        await self.click("next")
+        self.assertIn("run an input first", self.shown("status"))
+
+    @unittest.expectedFailure  # fixed in the next commit
+    @withApp
+    async def test_changing_the_final_states_after_a_run_asks_for_a_new_run(self):
+        await self.enterCopyMachine()
+        self.set("input", "01")
+        await self.click("run")
+        self.set("finals", "")
+        await self.pilot.pause()
+        self.assertIsNone(self.app.tm)
+        self.assertIn("press Run", self.shown("result"))
+
 
 if __name__ == "__main__":
     unittest.main()
