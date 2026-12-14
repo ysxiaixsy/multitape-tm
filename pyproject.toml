@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multitape-tm"
+version = "0.1.0"
+description = "A multitape Turing machine you type in and watch run (CMSC 141 final project)"
+requires-python = ">=3.10"
+dependencies = ["textual>=8.2"]
+
+[project.scripts]
+mtm = "main:main"
+
+[tool.setuptools]
+py-modules = ["multitape_tm", "rules", "plain", "tui", "main"]
