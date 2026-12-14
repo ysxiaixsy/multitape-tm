@@ -389,6 +389,13 @@ class AppTest(unittest.TestCase):
         self.assertEqual(str(text.style), "")
         self.assertEqual(self.coloured(text, "bold"), ["multitape-tm"])
 
+    @unittest.expectedFailure
+    @withApp
+    async def test_the_transcript_scrollbar_is_grey_not_blue(self):
+        from textual.color import Color
+        styles = self.app.query_one("#transcript").styles
+        self.assertEqual(styles.scrollbar_color, Color.parse("ansi_bright_black"))
+
     # ---- mouse ----------------------------------------------------------
 
     @withApp
