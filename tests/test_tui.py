@@ -249,6 +249,64 @@ class AppTest(unittest.TestCase):
         await self.send("/preset add-any")
         self.assertEqual(len(self.app.rules), 33)
 
+    # ---- colours --------------------------------------------------------
+
+    def reply(self, phrase):
+        """The last transcript entry whose text contains the phrase, as rich Text."""
+        found = [w.content for w in self.app.query_one("#transcript").query(Static)
+                 if phrase in str(w.content)]
+        return found[-1]
+
+    @staticmethod
+    def coloured(text, style):
+        return [text.plain[span.start:span.end] for span in text.spans if str(span.style) == style]
+
+    @withApp
+    async def test_state_names_moves_and_blanks_are_coloured_in_a_rule(self):
+        await self.sendAll(["/tapes 2", "q0 0B q1 01 RS"])
+        text = self.reply("added rule 1")
+        self.assertEqual(self.coloured(text, "yellow"), ["q0", "q1"])
+        self.assertEqual(self.coloured(text, "bright_magenta"), ["R", "S"])
+        self.assertIn("B", self.coloured(text, "bright_black"))
+
+    @withApp
+    async def test_accept_is_green_and_reject_is_red(self):
+        await self.sendAll(COPY_MACHINE + ["01"])
+        self.assertEqual(self.coloured(self.reply("ACCEPT"), "bold green"), ["ACCEPT"])
+        await self.send("/final qz")
+        await self.send("01")
+        text = self.reply("REJECT")
+        self.assertEqual(self.coloured(text, "bold red"), ["REJECT"])
+        self.assertEqual(self.coloured(text, "red"), ["●"])
+
+    @withApp
+    async def test_commands_named_in_replies_are_cyan(self):
+        await self.send("q0 0B q0 00 RR")
+        text = self.reply("set the number of tapes first")
+        self.assertIn("/tapes", self.coloured(text, "bright_cyan"))
+        self.assertIn("/preset", self.coloured(text, "bright_cyan"))
+
+    @withApp
+    async def test_tape_labels_are_grey_and_values_white_in_a_result(self):
+        await self.sendAll(COPY_MACHINE + ["01"])
+        text = self.reply("ACCEPT")
+        self.assertIn("tape 2", self.coloured(text, "bright_black"))
+
+    @withApp
+    async def test_the_step_view_colours_the_state_and_greys_the_blanks(self):
+        await self.sendAll(COPY_MACHINE + ["01"])
+        await self.press("home")
+        text = self.app.runView.content
+        self.assertIn("q0", self.coloured(text, "yellow"))
+        self.assertIn(" B ", self.coloured(text, "bright_black"))
+        self.assertEqual(self.coloured(text, "bold reverse"), ["[0]", "[B]"])
+
+    @withApp
+    async def test_the_status_line_shows_state_names_in_yellow(self):
+        await self.sendAll(["/start s", "/final t u"])
+        text = self.app.query_one("#status", Static).content
+        self.assertEqual(self.coloured(text, "yellow"), ["s", "t", "u"])
+
     # ---- mouse ----------------------------------------------------------
 
     @withApp
