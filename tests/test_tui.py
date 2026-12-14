@@ -23,13 +23,14 @@ def withApp(test):
     @functools.wraps(test)
     def wrapper(self):
         async def scenario():
-            self.app = MultitapeApp(savedPath=self.savedPath)
+            self.app = MultitapeApp(savedPath=self.savedPath, settingsPath=self.settingsPath)
             async with self.app.run_test(size=(120, 40)) as self.pilot:
                 await self.pilot.pause()
                 await test(self)
 
         with tempfile.TemporaryDirectory() as folder:
-            self.savedPath = Path(folder) / "saved-presets.json"  # never the real file
+            self.savedPath = Path(folder) / "saved-presets.json"  # never the real files
+            self.settingsPath = Path(folder) / "settings.json"
             asyncio.run(scenario())
 
     return wrapper
@@ -413,6 +414,53 @@ class AppTest(unittest.TestCase):
         words = self.app.query_one("#welcome-text", Static)
         self.assertGreater(words.region.x, logo.region.right - 1)
         self.assertEqual(words.region.y, logo.region.y)
+
+    # ---- themes ---------------------------------------------------------
+
+    @withApp
+    async def test_theme_lists_the_themes_and_marks_the_one_in_use(self):
+        await self.send("/theme")
+        for name in ("terminal", "claude", "mono", "phosphor"):
+            self.assertIn(name, self.said())
+        terminal = [link for link in self.app.query(Link) if link.label.startswith("terminal")]
+        self.assertIn("in use", terminal[0].label)
+
+    @withApp
+    async def test_switching_theme_recolours_old_and_new_text(self):
+        await self.sendAll(["/tapes 2", "q0 0B q1 01 RS"])
+        self.assertEqual(self.coloured(self.reply("added rule 1"), "yellow"), ["q0", "q1"])
+        await self.send("/theme claude")
+        self.assertEqual(self.app.theme, "mtm-claude")
+        self.assertEqual(self.coloured(self.reply("added rule 1"), "#ffc107"), ["q0", "q1"])
+        await self.send("q1 1B q1 11 RR")
+        self.assertIn("q1", self.coloured(self.reply("added rule 2"), "#ffc107"))
+        status = self.app.query_one("#status", Static).content
+        self.assertEqual(self.coloured(status, "#ffc107"), ["q0"])
+
+    @withApp
+    async def test_the_theme_is_remembered(self):
+        await self.send("/theme mono")
+        self.assertEqual(json.loads(self.settingsPath.read_text(encoding="utf-8")),
+                         {"theme": "mono"})
+        self.assertEqual(MultitapeApp(settingsPath=self.settingsPath).themeName, "mono")
+
+    @withApp
+    async def test_clicking_a_theme_switches_to_it(self):
+        await self.send("/theme")
+        await self.clickLink("phosphor")
+        self.assertEqual(self.app.theme, "mtm-phosphor")
+
+    @withApp
+    async def test_an_unknown_theme_says_so(self):
+        await self.send("/theme neon")
+        self.assertIn("there is no theme called neon", self.said())
+        self.assertEqual(self.app.theme, "mtm-terminal")
+
+    def test_every_theme_paints_every_role(self):
+        from tui import ROLES, THEMES
+        for name, theme in THEMES.items():
+            with self.subTest(theme=name):
+                self.assertEqual(set(theme["roles"]), set(ROLES))
 
     # ---- mouse ----------------------------------------------------------
 
