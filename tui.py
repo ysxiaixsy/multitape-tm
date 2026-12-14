@@ -35,8 +35,45 @@ COMMANDS = {
 }
 
 
+# Colours come from the terminal's own palette. Plain cyan and magenta are dark in
+# Windows Terminal's default scheme, so the bright versions are used.
+GREY = "bright_black"
+STATE = "yellow"
+MOVE = "bright_magenta"
+COMMAND = "bright_cyan"
+COMMAND_PATTERN = r"(?<![\w/])/[a-z]+"
+
+
 def plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def symbolsText(text, symbols):
+    text.append("[")
+    for n, symbol in enumerate(symbols):
+        if n:
+            text.append(",")
+        text.append(symbol, style=GREY if symbol == "B" else None)
+    text.append("]")
+
+
+def ruleText(state, read, nextName, write, move):
+    """A rule as rules.formatRule writes it, with states, moves and blanks coloured."""
+    text = Text()
+    text.append(state, style=STATE)
+    text.append(", ")
+    symbolsText(text, read)
+    text.append(" -> ")
+    text.append(nextName, style=STATE)
+    text.append(", ")
+    symbolsText(text, write)
+    text.append(", [")
+    for n, direction in enumerate(move):
+        if n:
+            text.append(",")
+        text.append(direction, style=MOVE)
+    text.append("]")
+    return text
 
 
 class Link(Static):
@@ -44,7 +81,7 @@ class Link(Static):
 
     def __init__(self, label, onClick, **kwargs):
         super().__init__(label, markup=False, **kwargs)
-        self.label = label
+        self.label = label.plain if isinstance(label, Text) else label
         self.onClick = onClick
 
     def on_click(self, event):
@@ -107,25 +144,25 @@ class MultitapeApp(App):
         Binding("pagedown", "scroll_transcript(1)", show=False),
     ]
     CSS = """
-    #status { height: 1; padding: 0 1; color: $text-muted; }
+    #status { height: 1; padding: 0 1; color: $foreground; }
     #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
-    #welcome { width: auto; border: round $secondary; padding: 0 1; margin-bottom: 1; }
-    .echo { margin-top: 1; color: $text-muted; }
-    .note { padding-left: 2; color: $text-muted; }
+    #welcome { width: auto; border: round ansi_bright_black; padding: 0 1; margin-bottom: 1; }
+    .echo { margin-top: 1; color: ansi_bright_black; }
+    .note { padding-left: 2; color: ansi_bright_black; }
     .machine { padding-left: 2; }
     .links { height: 1; padding-left: 4; }
     .links Link { width: auto; margin-right: 3; }
     .list { height: auto; padding-left: 4; }
-    Link { color: $secondary; }
+    Link { color: $foreground; }
     Link:hover { text-style: underline; }
     #promptbox { height: 3; border: round $foreground 40%; padding: 0 1; }
     #caret { width: 2; color: $foreground; }
     #prompt { background: transparent; }
     #menu { display: none; height: auto; max-height: 12; border: none; padding: 0 2;
             background: transparent; }
-    #menu > .option-list--option-highlighted { background: transparent; color: $secondary;
+    #menu > .option-list--option-highlighted { background: transparent; color: ansi_bright_cyan;
                                                text-style: bold; }
-    #hint { height: 1; padding: 0 2; color: $text-muted; }
+    #hint { height: 1; padding: 0 2; color: ansi_bright_black; }
     """
 
     def __init__(self):
@@ -175,10 +212,12 @@ class MultitapeApp(App):
 
     def _welcome(self):
         text = Text()
-        text.append("✻ ", style="bold")
+        text.append("✻ ", style="bold green")
         text.append("multitape-tm", style="bold")
         text.append(": type a k-tape Turing machine, then run it step by step\n\n")
-        text.append("  /tapes 2 to start, /preset for a ready-made machine, /help for everything")
+        text.append("  /tapes 2 to start, /preset for a ready-made machine, /help for everything",
+                    style=GREY)
+        text.highlight_regex(COMMAND_PATTERN, COMMAND)
         return text
 
     def _add(self, widget):
@@ -188,11 +227,15 @@ class MultitapeApp(App):
         return widget
 
     def _reply(self, head, details=(), good=True):
+        """A reply: a green or red dot, the head line, then grey-marked detail lines."""
         text = Text()
-        text.append("● ", style="green" if good else "red")
-        text.append(head)
+        text.append("●", style="green" if good else "red")
+        text.append(" ")
+        text.append_text(head if isinstance(head, Text) else Text(head))
         for n, line in enumerate(details):
-            text.append("\n  " + ("⎿ " if n == 0 else "  ") + line)
+            text.append("\n  " + ("⎿ " if n == 0 else "  "), style=GREY)
+            text.append_text(line if isinstance(line, Text) else Text(line))
+        text.highlight_regex(COMMAND_PATTERN, COMMAND)
         return self._add(Static(text, markup=False))
 
     def _error(self, head, details=()):
@@ -205,15 +248,27 @@ class MultitapeApp(App):
         self.query_one("#hint", Static).update(message)
 
     def _showStatus(self):
-        parts = [
-            "multitape-tm",
-            plural(self.k, "tape") if self.k else "tapes not set",
-            "alphabet " + " ".join(self.sigma),
-            "start " + self.start,
-            "final " + (" ".join(self.finals) or "none"),
-            plural(len(self.rules), "rule"),
-        ]
-        self.query_one("#status", Static).update(" · ".join(parts))
+        """multitape-tm · 3 tapes · alphabet 0 1 + · start q0 · final qf · 33 rules"""
+        text = Text("multitape-tm", style="bold")
+
+        def part(*pieces):
+            text.append(" · ", style=GREY)
+            for piece, style in pieces:
+                text.append(piece, style=style)
+
+        if self.k:
+            part((str(self.k), None), (" tape" if self.k == 1 else " tapes", GREY))
+        else:
+            part(("tapes not set", GREY))
+        part(("alphabet ", GREY), (" ".join(self.sigma), None))
+        part(("start ", GREY), (self.start, STATE))
+        finals = [("final", GREY)]
+        for name in self.finals:
+            finals += [(" ", None), (name, STATE)]
+        part(*(finals if self.finals else [("final none", GREY)]))
+        count = len(self.rules)
+        part((str(count), None), (" rule" if count == 1 else " rules", GREY))
+        self.query_one("#status", Static).update(text)
 
     # ---- the prompt -----------------------------------------------------
 
@@ -373,7 +428,8 @@ class MultitapeApp(App):
         self.rules[key] = (nextName, write, move)
         number = list(self.rules).index(key) + 1
         verb = "replaced" if replaced else "added"
-        self._reply(f"{verb} rule {number}  {formatRule(state, read, nextName, write, move)}")
+        self._reply(Text(f"{verb} rule {number}  ").append_text(
+            ruleText(state, read, nextName, write, move)))
         self._machineChanged()
 
     def _ruleText(self, key):
@@ -398,7 +454,8 @@ class MultitapeApp(App):
             self._reply("no rules yet", ["type one, like q0 0B q1 01 RS"])
             return
         self._reply(f"{plural(len(self.rules), 'rule')} (click one to edit it in the prompt)")
-        links = [Link(f"{n:>3}  {self._ruleText(key)}", self._editer(key))
+        links = [Link(Text(f"{n:>3}  ", style=GREY).append_text(ruleText(*key, *self.rules[key])),
+                      self._editer(key))
                  for n, key in enumerate(self.rules, 1)]
         self._add(VerticalScroll(*links, classes="list", can_focus=False))
 
@@ -415,9 +472,9 @@ class MultitapeApp(App):
                         [f"there are {plural(len(self.rules), 'rule')}; /rules lists them"])
             return
         key = list(self.rules)[number - 1]
-        text = self._ruleText(key)
+        text = ruleText(*key, *self.rules[key])
         del self.rules[key]
-        self._reply(f"deleted rule {number}  {text}")
+        self._reply(Text(f"deleted rule {number}  ").append_text(text))
         self._machineChanged()
 
     def doClear(self, argument, armed):
@@ -494,7 +551,7 @@ class MultitapeApp(App):
     def doPreset(self, argument, armed):
         if not argument:
             self._reply("presets (click one to load it)")
-            links = [Link(f"{name}  {preset['title']}", self._loader(name))
+            links = [Link(Text.assemble((name, COMMAND), "  ", preset["title"]), self._loader(name))
                      for name, preset in PRESETS.items()]
             self._add(VerticalScroll(*links, classes="list", can_focus=False))
             return
@@ -537,19 +594,22 @@ class MultitapeApp(App):
         self._dropStepLinks()
         self.tm = None
         if not tm.load(w):
-            self._error(f"REJECT '{w}': {tm.haltReason}")
+            self._error(Text.assemble(("REJECT", "bold red"), f" '{w}': {tm.haltReason}"))
             return
         accepted = tm.deltaHat(w)
-        verdict = "ACCEPT" if accepted else "REJECT"
-        tapes = [f"tape {i + 1}  {tm.tapeContents(i) or '(blank)'}" for i in range(tm.k)]
-        self._reply(f"{verdict} '{w}': {tm.haltReason}", tapes, good=accepted)
+        head = Text.assemble(("ACCEPT", "bold green") if accepted else ("REJECT", "bold red"),
+                             f" '{w}': {tm.haltReason}")
+        tapes = [Text.assemble((f"tape {i + 1}", GREY), "  ",
+                               tm.tapeContents(i) or (("(blank)", GREY)))
+                 for i in range(tm.k)]
+        self._reply(head, tapes, good=accepted)
         self.tm, self.lastInput, self.totalSteps = tm, w, tm.steps
         self.runView = self._add(Static(classes="machine", markup=False))
         self.stepLinks = self._add(Horizontal(
-            Link("‹ first", lambda: self.step("first")),
-            Link("‹ prev", lambda: self.step("prev")),
-            Link("next ›", lambda: self.step("next")),
-            Link("last ›", lambda: self.step("last")),
+            Link(Text("‹ first", style=COMMAND), lambda: self.step("first")),
+            Link(Text("‹ prev", style=COMMAND), lambda: self.step("prev")),
+            Link(Text("next ›", style=COMMAND), lambda: self.step("next")),
+            Link(Text("last ›", style=COMMAND), lambda: self.step("last")),
             Static("or ← → Home End with the prompt empty", classes="note", markup=False),
             classes="links",
         ))
@@ -584,14 +644,17 @@ class MultitapeApp(App):
     def _showMachine(self):
         tm = self.tm
         text = Text()
-        text.append(f"step {tm.steps}/{self.totalSteps} · state {tm.state.name}", style="bold")
+        text.append(f"step {tm.steps}/{self.totalSteps}", style="bold")
+        text.append(" · state ", style=GREY)
+        text.append(tm.state.name, style=STATE)
         if tm.halted:
-            text.append(" · halted, " + ("accepted" if tm.accepted else "rejected"), style="dim")
+            text.append(" · halted, ", style=GREY)
+            text.append(*(("accepted", "green") if tm.accepted else ("rejected", "red")))
         for i in range(tm.k):
-            text.append(f"\n  tape {i + 1}   ")
+            text.append(f"\n  tape {i + 1}   ", style=GREY)
             for j, symbol in enumerate(tm.tape[i]):
                 if j == tm.tapeHead[i]:
                     text.append(f"[{symbol}]", style="bold reverse")
                 else:
-                    text.append(f" {symbol} ")
+                    text.append(f" {symbol} ", style=GREY if symbol == "B" else None)
         self.runView.update(text)
