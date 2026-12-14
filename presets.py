@@ -11,7 +11,16 @@ States:
   qf  final
 """
 
+import json
+import re
+from pathlib import Path
+
 from rules import buildMachine, parseRule
+
+# Presets you save go here, next to the code, so they travel with the project in git.
+SAVED_FILE = Path(__file__).with_name("saved-presets.json")
+NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+RESERVED_NAMES = ("save", "delete")
 
 _COPY_X = [
     "q0 0BB qx 00B RRS",
@@ -71,6 +80,7 @@ PRESETS = {
         # Same length: when y ends, x ends too, so no rule ever sees one side used up
         # and unequal lengths are rejected. A y with no bits is caught the same way.
         "rules": _COPY_X + ["qx +BB q1 +BB RLS"] + _TO_END_OF_Y + _ADD_BITS + _FINISH,
+        "notes": "x+y on tape 1, x copied to tape 2, the sum written on tape 3",
         "sample": "101+011",
     },
     "add-any": {
@@ -86,22 +96,81 @@ PRESETS = {
             "qy 10B q1 10B RSS",
             "qy 11B q1 11B RSS",
         ] + _TO_END_OF_Y + _ADD_BITS + _ONE_SIDE_LEFT + _FINISH,
+        "notes": "x+y on tape 1, x copied to tape 2, the sum written on tape 3",
         "sample": "101+11",
     },
 }
 
 
-def presetRules(name):
-    """The preset's rules, parsed, as rules.buildMachine takes them."""
-    preset = PRESETS[name]
+def rulesOf(preset):
+    """A preset's rule lines, parsed, as rules.buildMachine takes them."""
     rules = {}
-    for line in preset["rules"]:
-        state, read, nextName, write, move = parseRule(line, preset["k"])
+    for n, line in enumerate(preset["rules"], 1):
+        try:
+            state, read, nextName, write, move = parseRule(line, preset["k"])
+        except ValueError as error:
+            raise ValueError(f"rule {n} of the preset: {error}") from None
         rules[(state, read)] = (nextName, write, move)
     return rules
 
 
-def presetMachine(name):
-    preset = PRESETS[name]
+def presetRules(name, path=SAVED_FILE):
+    return rulesOf(findPreset(name, path))
+
+
+def presetMachine(name, path=SAVED_FILE):
+    preset = findPreset(name, path)
     return buildMachine(preset["k"], preset["sigma"], preset["start"], preset["finals"],
-                        presetRules(name))
+                        rulesOf(preset))
+
+
+def loadSaved(path=SAVED_FILE):
+    """The saved presets by name; none if the file doesn't exist yet."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("it should hold presets by name")
+    except (ValueError, OSError) as error:
+        raise ValueError(f"{path.name} can't be read ({error}), so it is left as it is") from None
+    return saved
+
+
+def findPreset(name, path=SAVED_FILE):
+    """A built-in or saved preset, or None. Built-in names come first."""
+    if name in PRESETS:
+        return PRESETS[name]
+    return loadSaved(path).get(name)
+
+
+def checkPresetName(name):
+    if name in PRESETS:
+        raise ValueError(f"{name} is built in, so it can't be changed; save under another name")
+    if not NAME_PATTERN.fullmatch(name) or name in RESERVED_NAMES:
+        raise ValueError("a preset name is letters, digits, - and _ "
+                         "(and not save or delete), like mult3")
+
+
+def savePreset(name, preset, path=SAVED_FILE):
+    """Save (or replace) a preset. Refuses to touch a file it can't read."""
+    checkPresetName(name)
+    saved = loadSaved(path)
+    saved[name] = preset
+    _write(saved, path)
+
+
+def deletePreset(name, path=SAVED_FILE):
+    if name in PRESETS:
+        raise ValueError(f"{name} is built in, so it can't be deleted")
+    saved = loadSaved(path)
+    if name not in saved:
+        raise ValueError(f"there is no saved preset called {name}")
+    del saved[name]
+    _write(saved, path)
+
+
+def _write(saved, path):
+    Path(path).write_text(json.dumps(saved, indent=2, ensure_ascii=False) + "\n",
+                          encoding="utf-8")

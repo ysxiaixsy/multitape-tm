@@ -5,6 +5,8 @@ command menu, the step links, the rules list and the presets list, but every one
 of those also works from the keyboard.
 """
 
+from pathlib import Path
+
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -12,7 +14,8 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from presets import PRESETS, presetRules
+from presets import (PRESETS, SAVED_FILE, checkPresetName, deletePreset, findPreset, loadSaved,
+                     rulesOf, savePreset)
 from rules import buildMachine, checkRules, formatRule, parseAlphabet, parseRule
 
 HINT = "/ for commands · type a rule or an input · ← → step · ↑ earlier lines · ctrl+q quit"
@@ -30,13 +33,67 @@ COMMANDS = {
     "/delete": ("<n>", "delete rule n", True),
     "/clear": ("", "delete every rule", False),
     "/run": ("[input]", "run an input (nothing after it runs the empty string)", True),
-    "/preset": ("[name]", "list or load a ready-made machine", False),
+    "/preset": ("[name]", "list, load, save or delete presets", False),
     "/quit": ("", "leave the app", False),
 }
 
 
+# Colours come from the terminal's own palette. Plain cyan and magenta are dark in
+# Windows Terminal's default scheme, so the bright versions are used.
+GREY = "bright_black"
+STATE = "yellow"
+MOVE = "bright_magenta"
+COMMAND = "bright_cyan"
+COMMAND_PATTERN = r"(?<![\w/])/[a-z]+"
+
+
+# The app's mascot: a cassette tape, two reels winding one tape back and forth.
+LOGO_BODY = "bright_yellow"  # not yellow, which means a state name
+LOGO = "▗▄▄▄▄▄▄▄▖\n▐ ◉═══◉ ▌\n▐▄▟███▙▄▌"
+
+
+def logoText():
+    text = Text()
+    for char in LOGO:
+        if char == "◉":
+            text.append(char, style="bold white")
+        elif char == "═":
+            text.append(char, style=GREY)
+        else:
+            text.append(char, style=LOGO_BODY)
+    return text
+
+
 def plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def symbolsText(text, symbols):
+    text.append("[")
+    for n, symbol in enumerate(symbols):
+        if n:
+            text.append(",")
+        text.append(symbol, style=GREY if symbol == "B" else None)
+    text.append("]")
+
+
+def ruleText(state, read, nextName, write, move):
+    """A rule as rules.formatRule writes it, with states, moves and blanks coloured."""
+    text = Text()
+    text.append(state, style=STATE)
+    text.append(", ")
+    symbolsText(text, read)
+    text.append(" -> ")
+    text.append(nextName, style=STATE)
+    text.append(", ")
+    symbolsText(text, write)
+    text.append(", [")
+    for n, direction in enumerate(move):
+        if n:
+            text.append(",")
+        text.append(direction, style=MOVE)
+    text.append("]")
+    return text
 
 
 class Link(Static):
@@ -44,7 +101,7 @@ class Link(Static):
 
     def __init__(self, label, onClick, **kwargs):
         super().__init__(label, markup=False, **kwargs)
-        self.label = label
+        self.label = label.plain if isinstance(label, Text) else label
         self.onClick = onClick
 
     def on_click(self, event):
@@ -107,36 +164,45 @@ class MultitapeApp(App):
         Binding("pagedown", "scroll_transcript(1)", show=False),
     ]
     CSS = """
-    #status { height: 1; padding: 0 1; color: $text-muted; }
-    #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
-    #welcome { width: auto; border: round $secondary; padding: 0 1; margin-bottom: 1; }
-    .echo { margin-top: 1; color: $text-muted; }
-    .note { padding-left: 2; color: $text-muted; }
+    #status { height: 2; padding: 0 1; color: $foreground;
+              border-bottom: solid ansi_bright_black; }
+    #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1;
+                  scrollbar-color: ansi_bright_black; scrollbar-color-hover: ansi_white;
+                  scrollbar-color-active: ansi_white; scrollbar-background: ansi_default;
+                  scrollbar-background-hover: ansi_default;
+                  scrollbar-background-active: ansi_default; }
+    #welcome { width: auto; height: auto; border: round ansi_bright_black; padding: 0 1;
+               margin: 1 0; }
+    #logo { width: auto; margin-right: 2; }
+    #welcome-text { width: auto; }
+    .echo { margin-top: 1; color: ansi_bright_black; }
+    .note { padding-left: 2; color: ansi_bright_black; }
     .machine { padding-left: 2; }
     .links { height: 1; padding-left: 4; }
     .links Link { width: auto; margin-right: 3; }
     .list { height: auto; padding-left: 4; }
-    Link { color: $secondary; }
+    Link { color: $foreground; }
     Link:hover { text-style: underline; }
     #promptbox { height: 3; border: round $foreground 40%; padding: 0 1; }
     #caret { width: 2; color: $foreground; }
     #prompt { background: transparent; }
     #menu { display: none; height: auto; max-height: 12; border: none; padding: 0 2;
             background: transparent; }
-    #menu > .option-list--option-highlighted { background: transparent; color: $secondary;
+    #menu > .option-list--option-highlighted { background: transparent; color: ansi_bright_cyan;
                                                text-style: bold; }
-    #hint { height: 1; padding: 0 2; color: $text-muted; }
+    #hint { height: 1; padding: 0 2; color: ansi_bright_black; }
     """
 
-    def __init__(self):
+    def __init__(self, savedPath=SAVED_FILE):
         super().__init__()
+        self.savedPath = savedPath  # where /preset save writes
         self.k = None
         self.sigma = ["0", "1"]
         self.start = "q0"
         self.finals = []
         self.rules = {}  # (state, read) -> (next, write, move), in the order they were typed
         self.tm = None  # the last run's machine, while it still matches the rules
-        self.lastInput = ""
+        self.lastInput = None  # the last input run, kept as a saved preset's sample
         self.totalSteps = 0
         self.history = []
         self.historyIndex = 0
@@ -148,7 +214,9 @@ class MultitapeApp(App):
     def compose(self) -> ComposeResult:
         yield Static(id="status", markup=False)
         with VerticalScroll(id="transcript", can_focus=False):
-            yield Static(self._welcome(), id="welcome")
+            with Horizontal(id="welcome"):
+                yield Static(logoText(), id="logo", markup=False)
+                yield Static(self._welcome(), id="welcome-text", markup=False)
         with Horizontal(id="promptbox"):
             yield Static(">", id="caret")
             yield Prompt(placeholder="type a rule, an input to run, or / for commands",
@@ -175,10 +243,11 @@ class MultitapeApp(App):
 
     def _welcome(self):
         text = Text()
-        text.append("✻ ", style="bold")
         text.append("multitape-tm", style="bold")
-        text.append(": type a k-tape Turing machine, then run it step by step\n\n")
-        text.append("  /tapes 2 to start, /preset for a ready-made machine, /help for everything")
+        text.append(": type a k-tape Turing machine, then run it step by step\n")
+        text.append("/tapes 2 to start, or /preset for a ready-made machine\n", style=GREY)
+        text.append("/help lists everything", style=GREY)
+        text.highlight_regex(COMMAND_PATTERN, COMMAND)
         return text
 
     def _add(self, widget):
@@ -188,11 +257,15 @@ class MultitapeApp(App):
         return widget
 
     def _reply(self, head, details=(), good=True):
+        """A reply: a green or red dot, the head line, then grey-marked detail lines."""
         text = Text()
-        text.append("● ", style="green" if good else "red")
-        text.append(head)
+        text.append("●", style="green" if good else "red")
+        text.append(" ")
+        text.append_text(head if isinstance(head, Text) else Text(head))
         for n, line in enumerate(details):
-            text.append("\n  " + ("⎿ " if n == 0 else "  ") + line)
+            text.append("\n  " + ("⎿ " if n == 0 else "  "), style=GREY)
+            text.append_text(line if isinstance(line, Text) else Text(line))
+        text.highlight_regex(COMMAND_PATTERN, COMMAND)
         return self._add(Static(text, markup=False))
 
     def _error(self, head, details=()):
@@ -205,15 +278,33 @@ class MultitapeApp(App):
         self.query_one("#hint", Static).update(message)
 
     def _showStatus(self):
-        parts = [
-            "multitape-tm",
-            plural(self.k, "tape") if self.k else "tapes not set",
-            "alphabet " + " ".join(self.sigma),
-            "start " + self.start,
-            "final " + (" ".join(self.finals) or "none"),
-            plural(len(self.rules), "rule"),
-        ]
-        self.query_one("#status", Static).update(" · ".join(parts))
+        """The header: multitape-tm  machine  3 tapes · alphabet 0 1 + · start q0 · ..."""
+        text = Text()
+        text.append("▐◉═◉▌ ", style=LOGO_BODY)
+        text.append("multitape-tm", style="bold")
+        text.append("   machine  ", style=GREY)
+        first = [True]
+
+        def part(*pieces):
+            if not first[0]:
+                text.append(" · ", style=GREY)
+            first[0] = False
+            for piece, style in pieces:
+                text.append(piece, style=style)
+
+        if self.k:
+            part((str(self.k), None), (" tape" if self.k == 1 else " tapes", GREY))
+        else:
+            part(("tapes not set", GREY))
+        part(("alphabet ", GREY), (" ".join(self.sigma), None))
+        part(("start ", GREY), (self.start, STATE))
+        finals = [("final", GREY)]
+        for name in self.finals:
+            finals += [(" ", None), (name, STATE)]
+        part(*(finals if self.finals else [("final none", GREY)]))
+        count = len(self.rules)
+        part((str(count), None), (" rule" if count == 1 else " rules", GREY))
+        self.query_one("#status", Static).update(text)
 
     # ---- the prompt -----------------------------------------------------
 
@@ -373,7 +464,8 @@ class MultitapeApp(App):
         self.rules[key] = (nextName, write, move)
         number = list(self.rules).index(key) + 1
         verb = "replaced" if replaced else "added"
-        self._reply(f"{verb} rule {number}  {formatRule(state, read, nextName, write, move)}")
+        self._reply(Text(f"{verb} rule {number}  ").append_text(
+            ruleText(state, read, nextName, write, move)))
         self._machineChanged()
 
     def _ruleText(self, key):
@@ -383,6 +475,8 @@ class MultitapeApp(App):
         lines = [f"{name} {argument}".ljust(22) + about
                  for name, (argument, about, _) in COMMANDS.items()]
         lines += [
+            "/preset save <name> [description]".ljust(36) + "save this machine (saving again edits it)",
+            "/preset delete <name>".ljust(36) + "delete a saved preset",
             "",
             "a line with spaces is a rule:  q0 0B q1 01 RS  or  q0, [0,B] -> q1, [0,1], [R,S]",
             "  (B is the blank; moves are L, R or S; retyping a rule's left side replaces it)",
@@ -398,7 +492,8 @@ class MultitapeApp(App):
             self._reply("no rules yet", ["type one, like q0 0B q1 01 RS"])
             return
         self._reply(f"{plural(len(self.rules), 'rule')} (click one to edit it in the prompt)")
-        links = [Link(f"{n:>3}  {self._ruleText(key)}", self._editer(key))
+        links = [Link(Text(f"{n:>3}  ", style=GREY).append_text(ruleText(*key, *self.rules[key])),
+                      self._editer(key))
                  for n, key in enumerate(self.rules, 1)]
         self._add(VerticalScroll(*links, classes="list", can_focus=False))
 
@@ -415,9 +510,9 @@ class MultitapeApp(App):
                         [f"there are {plural(len(self.rules), 'rule')}; /rules lists them"])
             return
         key = list(self.rules)[number - 1]
-        text = self._ruleText(key)
+        text = ruleText(*key, *self.rules[key])
         del self.rules[key]
-        self._reply(f"deleted rule {number}  {text}")
+        self._reply(Text(f"deleted rule {number}  ").append_text(text))
         self._machineChanged()
 
     def doClear(self, argument, armed):
@@ -492,33 +587,133 @@ class MultitapeApp(App):
     # ---- presets --------------------------------------------------------
 
     def doPreset(self, argument, armed):
+        action, _, rest = argument.partition(" ")
         if not argument:
-            self._reply("presets (click one to load it)")
-            links = [Link(f"{name}  {preset['title']}", self._loader(name))
-                     for name, preset in PRESETS.items()]
-            self._add(VerticalScroll(*links, classes="list", can_focus=False))
+            self._listPresets()
+        elif action == "save":
+            self._savePreset(rest.strip(), armed)
+        elif action == "delete":
+            self._deletePreset(rest.strip(), armed)
+        else:
+            self._loadPreset(argument, armed)
+
+    def _listPresets(self):
+        problem = None
+        try:
+            saved = loadSaved(self.savedPath)
+        except ValueError as error:
+            saved, problem = {}, str(error)
+        self._reply("presets (click one to load it)")
+        links = [self._presetLink(name, preset, "built in") for name, preset in PRESETS.items()]
+        links += [self._presetLink(name, preset, "saved") for name, preset in saved.items()]
+        self._add(VerticalScroll(*links, classes="list", can_focus=False))
+        if problem:
+            self._error(problem)
+        elif not saved:
+            self._note("save your own with /preset save <name> [description]")
+
+    def _presetLink(self, name, preset, kind):
+        title = preset.get("title") or "(no description)"
+        label = Text.assemble((name, COMMAND), "  ", title, (f"  {kind}", GREY))
+        return Link(label, lambda: self.submit(f"/preset {name}"))
+
+    def _loadPreset(self, name, armed):
+        try:
+            preset = findPreset(name, self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
             return
-        if argument not in PRESETS:
-            self._error(f"there is no preset called {argument}", ["/preset lists them"])
+        if preset is None:
+            self._error(f"there is no preset called {name}", ["/preset lists them"])
             return
-        line = f"/preset {argument}"
+        line = f"/preset {name}"
         if self.rules and armed != line:
             self.armed = line
             self._error(f"this replaces your {plural(len(self.rules), 'rule')}",
-                        [f"type /preset {argument} again to do it"])
+                        [f"type /preset {name} again to do it"])
             return
-        preset = PRESETS[argument]
+        try:
+            rules = rulesOf(preset)
+        except ValueError as error:
+            self._error(f"{name} can't be loaded: {error}")
+            return
         self.k, self.sigma = preset["k"], list(preset["sigma"])
         self.start, self.finals = preset["start"], list(preset["finals"])
-        self.rules = presetRules(argument)
-        self._reply(f"loaded {argument}: {preset['title']}",
-                    [f"{plural(len(self.rules), 'rule')}, {plural(self.k, 'tape')}: "
-                     f"x+y on tape 1, x copied to tape 2, the sum written on tape 3",
-                     f"try: {preset['sample']}"])
+        self.rules = rules
+        details = [f"{plural(len(rules), 'rule')}, {plural(self.k, 'tape')}"]
+        if preset.get("notes"):
+            details.append(preset["notes"])
+        if preset.get("sample") is not None:
+            details.append(f"try: {preset['sample'] or '/run (the empty string)'}")
+        self._reply(f"loaded {name}: {preset.get('title') or '(no description)'}", details)
         self._machineChanged()
 
-    def _loader(self, name):
-        return lambda: self.submit(f"/preset {name}")
+    def _savePreset(self, rest, armed):
+        name, _, title = rest.partition(" ")
+        if not name:
+            self._error("give the preset a name, like /preset save mult3",
+                        ["a description can follow: /preset save mult3 multiply by 3"])
+            return
+        if not self.k or not self.rules:
+            self._error("there are no rules to save yet")
+            return
+        try:
+            checkPresetName(name)
+            existing = loadSaved(self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
+            return
+        line = f"/preset save {rest}"
+        if name in existing and armed != line:
+            self.armed = line
+            self._error(f"{name} is already saved", [f"type {line} again to replace it"])
+            return
+        preset = {
+            "title": title.strip() or existing.get(name, {}).get("title", ""),
+            "k": self.k,
+            "sigma": list(self.sigma),
+            "start": self.start,
+            "finals": list(self.finals),
+            "rules": [self._ruleText(key) for key in self.rules],
+            "sample": self.lastInput,
+        }
+        try:
+            savePreset(name, preset, self.savedPath)
+        except (ValueError, OSError) as error:
+            self._error(f"couldn't save {name}: {error}")
+            return
+        self._reply(f"saved {name}", [
+            f"{plural(len(self.rules), 'rule')}, {plural(self.k, 'tape')}, "
+            f"in {Path(self.savedPath).name}",
+            f"load it any time with /preset {name}",
+        ])
+
+    def _deletePreset(self, name, armed):
+        if not name:
+            self._error("give the name to delete, like /preset delete mult3")
+            return
+        if name in PRESETS:
+            self._error(f"{name} is built in, so it can't be deleted")
+            return
+        try:
+            saved = loadSaved(self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
+            return
+        if name not in saved:
+            self._error(f"there is no saved preset called {name}", ["/preset lists them"])
+            return
+        line = f"/preset delete {name}"
+        if armed != line:
+            self.armed = line
+            self._error(f"this deletes the saved preset {name}", [f"type {line} again to do it"])
+            return
+        try:
+            deletePreset(name, self.savedPath)
+        except (ValueError, OSError) as error:
+            self._error(f"couldn't delete {name}: {error}")
+            return
+        self._reply(f"deleted {name}")
 
     # ---- running and stepping -------------------------------------------
 
@@ -537,19 +732,22 @@ class MultitapeApp(App):
         self._dropStepLinks()
         self.tm = None
         if not tm.load(w):
-            self._error(f"REJECT '{w}': {tm.haltReason}")
+            self._error(Text.assemble(("REJECT", "bold red"), f" '{w}': {tm.haltReason}"))
             return
         accepted = tm.deltaHat(w)
-        verdict = "ACCEPT" if accepted else "REJECT"
-        tapes = [f"tape {i + 1}  {tm.tapeContents(i) or '(blank)'}" for i in range(tm.k)]
-        self._reply(f"{verdict} '{w}': {tm.haltReason}", tapes, good=accepted)
+        head = Text.assemble(("ACCEPT", "bold green") if accepted else ("REJECT", "bold red"),
+                             f" '{w}': {tm.haltReason}")
+        tapes = [Text.assemble((f"tape {i + 1}", GREY), "  ",
+                               tm.tapeContents(i) or (("(blank)", GREY)))
+                 for i in range(tm.k)]
+        self._reply(head, tapes, good=accepted)
         self.tm, self.lastInput, self.totalSteps = tm, w, tm.steps
         self.runView = self._add(Static(classes="machine", markup=False))
         self.stepLinks = self._add(Horizontal(
-            Link("‹ first", lambda: self.step("first")),
-            Link("‹ prev", lambda: self.step("prev")),
-            Link("next ›", lambda: self.step("next")),
-            Link("last ›", lambda: self.step("last")),
+            Link(Text("‹ first", style=COMMAND), lambda: self.step("first")),
+            Link(Text("‹ prev", style=COMMAND), lambda: self.step("prev")),
+            Link(Text("next ›", style=COMMAND), lambda: self.step("next")),
+            Link(Text("last ›", style=COMMAND), lambda: self.step("last")),
             Static("or ← → Home End with the prompt empty", classes="note", markup=False),
             classes="links",
         ))
@@ -584,14 +782,17 @@ class MultitapeApp(App):
     def _showMachine(self):
         tm = self.tm
         text = Text()
-        text.append(f"step {tm.steps}/{self.totalSteps} · state {tm.state.name}", style="bold")
+        text.append(f"step {tm.steps}/{self.totalSteps}", style="bold")
+        text.append(" · state ", style=GREY)
+        text.append(tm.state.name, style=STATE)
         if tm.halted:
-            text.append(" · halted, " + ("accepted" if tm.accepted else "rejected"), style="dim")
+            text.append(" · halted, ", style=GREY)
+            text.append(*(("accepted", "green") if tm.accepted else ("rejected", "red")))
         for i in range(tm.k):
-            text.append(f"\n  tape {i + 1}   ")
+            text.append(f"\n  tape {i + 1}   ", style=GREY)
             for j, symbol in enumerate(tm.tape[i]):
                 if j == tm.tapeHead[i]:
                     text.append(f"[{symbol}]", style="bold reverse")
                 else:
-                    text.append(f" {symbol} ")
+                    text.append(f" {symbol} ", style=GREY if symbol == "B" else None)
         self.runView.update(text)
