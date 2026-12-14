@@ -5,11 +5,15 @@ command menu, the step links, the rules list and the presets list, but every one
 of those also works from the keyboard.
 """
 
+import dataclasses
+import json
 from pathlib import Path
 
-from rich.text import Text
+from rich.style import Style
+from rich.text import Span, Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.theme import BUILTIN_THEMES
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
@@ -34,21 +38,90 @@ COMMANDS = {
     "/clear": ("", "delete every rule", False),
     "/run": ("[input]", "run an input (nothing after it runs the empty string)", True),
     "/preset": ("[name]", "list, load, save or delete presets", False),
+    "/theme": ("[name]", "list or switch colour themes", False),
     "/quit": ("", "leave the app", False),
 }
 
 
-# Colours come from the terminal's own palette. Plain cyan and magenta are dark in
-# Windows Terminal's default scheme, so the bright versions are used.
-GREY = "bright_black"
-STATE = "yellow"
-MOVE = "bright_magenta"
-COMMAND = "bright_cyan"
 COMMAND_PATTERN = r"(?<![\w/])/[a-z]+"
+ROLES = ("muted", "state", "move", "command", "ok", "error", "accept", "reject", "head",
+         "logo", "reel")
+
+# Each theme gives every role a Rich style, and the screen's frame colours (css).
+THEMES = {
+    "terminal": {
+        "about": "your terminal's own colours",
+        "roles": {"muted": "bright_black", "state": "yellow", "move": "bright_magenta",
+                  "command": "bright_cyan", "ok": "green", "error": "red",
+                  "accept": "bold green", "reject": "bold red", "head": "bold reverse",
+                  "logo": "bright_yellow", "reel": "bold white"},
+        "css": {"mtm-muted": "ansi_bright_black", "mtm-frame": "ansi_bright_black",
+                "mtm-accent": "ansi_bright_cyan"},
+    },
+    "claude": {
+        "about": "Claude Code's colours: orange, amber, periwinkle and soft green",
+        "roles": {"muted": "#999999", "state": "#ffc107", "move": "#fd5db1",
+                  "command": "#b1b9f9", "ok": "#4eba65", "error": "#ff6b80",
+                  "accept": "bold #4eba65", "reject": "bold #ff6b80", "head": "bold reverse",
+                  "logo": "#d77757", "reel": "bold #ffffff"},
+        "css": {"mtm-muted": "#999999", "mtm-frame": "#888888", "mtm-accent": "#b1b9f9"},
+    },
+    "mono": {
+        "about": "no colour, just bold, italic and underline (good on a projector)",
+        "roles": {"muted": "dim", "state": "bold", "move": "italic", "command": "underline",
+                  "ok": "bold", "error": "bold", "accept": "bold", "reject": "bold underline",
+                  "head": "bold reverse", "logo": "bold", "reel": "bold"},
+        "css": {"mtm-muted": "ansi_bright_black", "mtm-frame": "ansi_bright_black",
+                "mtm-accent": "ansi_default"},
+    },
+    "phosphor": {
+        "about": "an old green-screen terminal, with amber for errors",
+        "roles": {"muted": "#2f8f46", "state": "bold #b6ffbf", "move": "#7dff8f",
+                  "command": "underline #5cff7a", "ok": "#33ff66", "error": "#ffb000",
+                  "accept": "bold #33ff66", "reject": "bold #ffb000", "head": "bold reverse",
+                  "logo": "#33ff66", "reel": "bold #d8ffd8"},
+        "css": {"mtm-muted": "#2f8f46", "mtm-frame": "#2f8f46", "mtm-accent": "#5cff7a"},
+        "foreground": "#33ff66",
+    },
+}
+DEFAULT_THEME = "terminal"
+SETTINGS_FILE = Path.home() / ".multitape-tm.json"  # your own choices, kept out of the project
+_palette = THEMES[DEFAULT_THEME]["roles"]
+
+
+def paint(role):
+    """The current theme's style for a role, tagged with the role so it can be recoloured."""
+    return Style.parse(_palette[role]) + Style(meta={"role": role})
+
+
+def _repaint(style):
+    if isinstance(style, Style) and "role" in style.meta:
+        return paint(style.meta["role"])
+    return style
+
+
+def recolour(text):
+    """The same text with every tagged piece in the current theme's colours."""
+    new = text.copy()
+    new.style = _repaint(text.style)
+    new.spans = [Span(span.start, span.end, _repaint(span.style)) for span in text.spans]
+    return new
+
+
+def _usePalette(name):
+    global _palette
+    _palette = THEMES[name]["roles"]
+
+
+def textualTheme(name):
+    theme = THEMES[name]
+    base = BUILTIN_THEMES["ansi-dark"]
+    extra = {"foreground": theme["foreground"]} if "foreground" in theme else {}
+    return dataclasses.replace(base, name=f"mtm-{name}",
+                               variables={**base.variables, **theme["css"]}, **extra)
 
 
 # The app's mascot: a cassette tape, two reels winding one tape back and forth.
-LOGO_BODY = "bright_yellow"  # not yellow, which means a state name
 LOGO = "▗▄▄▄▄▄▄▄▖\n▐ ◉═══◉ ▌\n▐▄▟███▙▄▌"
 
 
@@ -56,11 +129,11 @@ def logoText():
     text = Text()
     for char in LOGO:
         if char == "◉":
-            text.append(char, style="bold white")
+            text.append(char, style=paint("reel"))
         elif char == "═":
-            text.append(char, style=GREY)
+            text.append(char, style=paint("muted"))
         else:
-            text.append(char, style=LOGO_BODY)
+            text.append(char, style=paint("logo"))
     return text
 
 
@@ -73,25 +146,25 @@ def symbolsText(text, symbols):
     for n, symbol in enumerate(symbols):
         if n:
             text.append(",")
-        text.append(symbol, style=GREY if symbol == "B" else None)
+        text.append(symbol, style=paint("muted") if symbol == "B" else None)
     text.append("]")
 
 
 def ruleText(state, read, nextName, write, move):
     """A rule as rules.formatRule writes it, with states, moves and blanks coloured."""
     text = Text()
-    text.append(state, style=STATE)
+    text.append(state, style=paint("state"))
     text.append(", ")
     symbolsText(text, read)
     text.append(" -> ")
-    text.append(nextName, style=STATE)
+    text.append(nextName, style=paint("state"))
     text.append(", ")
     symbolsText(text, write)
     text.append(", [")
     for n, direction in enumerate(move):
         if n:
             text.append(",")
-        text.append(direction, style=MOVE)
+        text.append(direction, style=paint("move"))
     text.append("]")
     return text
 
@@ -164,38 +237,44 @@ class MultitapeApp(App):
         Binding("pagedown", "scroll_transcript(1)", show=False),
     ]
     CSS = """
+    Screen { color: $foreground; }
     #status { height: 2; padding: 0 1; color: $foreground;
-              border-bottom: solid ansi_bright_black; }
+              border-bottom: solid $mtm-frame; }
     #transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1;
-                  scrollbar-color: ansi_bright_black; scrollbar-color-hover: ansi_white;
-                  scrollbar-color-active: ansi_white; scrollbar-background: ansi_default;
+                  scrollbar-color: $mtm-muted; scrollbar-color-hover: $foreground;
+                  scrollbar-color-active: $foreground; scrollbar-background: ansi_default;
                   scrollbar-background-hover: ansi_default;
                   scrollbar-background-active: ansi_default; }
-    #welcome { width: auto; height: auto; border: round ansi_bright_black; padding: 0 1;
+    #welcome { width: auto; height: auto; border: round $mtm-frame; padding: 0 1;
                margin: 1 0; }
     #logo { width: auto; margin-right: 2; }
     #welcome-text { width: auto; }
-    .echo { margin-top: 1; color: ansi_bright_black; }
-    .note { padding-left: 2; color: ansi_bright_black; }
+    .echo { margin-top: 1; color: $mtm-muted; }
+    .note { padding-left: 2; color: $mtm-muted; }
     .machine { padding-left: 2; }
     .links { height: 1; padding-left: 4; }
     .links Link { width: auto; margin-right: 3; }
     .list { height: auto; padding-left: 4; }
     Link { color: $foreground; }
     Link:hover { text-style: underline; }
-    #promptbox { height: 3; border: round $foreground 40%; padding: 0 1; }
+    #promptbox { height: 3; border: round $mtm-frame; padding: 0 1; }
     #caret { width: 2; color: $foreground; }
     #prompt { background: transparent; }
     #menu { display: none; height: auto; max-height: 12; border: none; padding: 0 2;
             background: transparent; }
-    #menu > .option-list--option-highlighted { background: transparent; color: ansi_bright_cyan;
+    #menu > .option-list--option-highlighted { background: transparent; color: $mtm-accent;
                                                text-style: bold; }
-    #hint { height: 1; padding: 0 2; color: ansi_bright_black; }
+    #hint { height: 1; padding: 0 2; color: $mtm-muted; }
     """
 
-    def __init__(self, savedPath=SAVED_FILE):
+    def __init__(self, savedPath=SAVED_FILE, settingsPath=SETTINGS_FILE):
         super().__init__()
         self.savedPath = savedPath  # where /preset save writes
+        self.settingsPath = Path(settingsPath)  # where /theme remembers your choice
+        self.themeName = self._savedTheme()
+        _usePalette(self.themeName)
+        for name in THEMES:
+            self.register_theme(textualTheme(name))
         self.k = None
         self.sigma = ["0", "1"]
         self.start = "q0"
@@ -226,8 +305,12 @@ class MultitapeApp(App):
         yield menu
         yield Static(HINT, id="hint", markup=False)
 
+    def get_theme_variable_defaults(self):
+        """The frame colours of the default theme, so the CSS can name them before mounting."""
+        return dict(THEMES[DEFAULT_THEME]["css"])
+
     def on_mount(self):
-        self.theme = "ansi-dark"
+        self.theme = f"mtm-{self.themeName}"
         self._showStatus()
         self.prompt.focus()
 
@@ -245,9 +328,9 @@ class MultitapeApp(App):
         text = Text()
         text.append("multitape-tm", style="bold")
         text.append(": type a k-tape Turing machine, then run it step by step\n")
-        text.append("/tapes 2 to start, or /preset for a ready-made machine\n", style=GREY)
-        text.append("/help lists everything", style=GREY)
-        text.highlight_regex(COMMAND_PATTERN, COMMAND)
+        text.append("/tapes 2 to start, or /preset for a ready-made machine\n", style=paint("muted"))
+        text.append("/help lists everything", style=paint("muted"))
+        text.highlight_regex(COMMAND_PATTERN, paint("command"))
         return text
 
     def _add(self, widget):
@@ -259,13 +342,13 @@ class MultitapeApp(App):
     def _reply(self, head, details=(), good=True):
         """A reply: a green or red dot, the head line, then grey-marked detail lines."""
         text = Text()
-        text.append("●", style="green" if good else "red")
+        text.append("●", style=paint("ok" if good else "error"))
         text.append(" ")
         text.append_text(head if isinstance(head, Text) else Text(head))
         for n, line in enumerate(details):
-            text.append("\n  " + ("⎿ " if n == 0 else "  "), style=GREY)
+            text.append("\n  " + ("⎿ " if n == 0 else "  "), style=paint("muted"))
             text.append_text(line if isinstance(line, Text) else Text(line))
-        text.highlight_regex(COMMAND_PATTERN, COMMAND)
+        text.highlight_regex(COMMAND_PATTERN, paint("command"))
         return self._add(Static(text, markup=False))
 
     def _error(self, head, details=()):
@@ -280,30 +363,30 @@ class MultitapeApp(App):
     def _showStatus(self):
         """The header: multitape-tm  machine  3 tapes · alphabet 0 1 + · start q0 · ..."""
         text = Text()
-        text.append("▐◉═◉▌ ", style=LOGO_BODY)
+        text.append("▐◉═◉▌ ", style=paint("logo"))
         text.append("multitape-tm", style="bold")
-        text.append("   machine  ", style=GREY)
+        text.append("   machine  ", style=paint("muted"))
         first = [True]
 
         def part(*pieces):
             if not first[0]:
-                text.append(" · ", style=GREY)
+                text.append(" · ", style=paint("muted"))
             first[0] = False
             for piece, style in pieces:
                 text.append(piece, style=style)
 
         if self.k:
-            part((str(self.k), None), (" tape" if self.k == 1 else " tapes", GREY))
+            part((str(self.k), None), (" tape" if self.k == 1 else " tapes", paint("muted")))
         else:
-            part(("tapes not set", GREY))
-        part(("alphabet ", GREY), (" ".join(self.sigma), None))
-        part(("start ", GREY), (self.start, STATE))
-        finals = [("final", GREY)]
+            part(("tapes not set", paint("muted")))
+        part(("alphabet ", paint("muted")), (" ".join(self.sigma), None))
+        part(("start ", paint("muted")), (self.start, paint("state")))
+        finals = [("final", paint("muted"))]
         for name in self.finals:
-            finals += [(" ", None), (name, STATE)]
-        part(*(finals if self.finals else [("final none", GREY)]))
+            finals += [(" ", None), (name, paint("state"))]
+        part(*(finals if self.finals else [("final none", paint("muted"))]))
         count = len(self.rules)
-        part((str(count), None), (" rule" if count == 1 else " rules", GREY))
+        part((str(count), None), (" rule" if count == 1 else " rules", paint("muted")))
         self.query_one("#status", Static).update(text)
 
     # ---- the prompt -----------------------------------------------------
@@ -492,7 +575,7 @@ class MultitapeApp(App):
             self._reply("no rules yet", ["type one, like q0 0B q1 01 RS"])
             return
         self._reply(f"{plural(len(self.rules), 'rule')} (click one to edit it in the prompt)")
-        links = [Link(Text(f"{n:>3}  ", style=GREY).append_text(ruleText(*key, *self.rules[key])),
+        links = [Link(Text(f"{n:>3}  ", style=paint("muted")).append_text(ruleText(*key, *self.rules[key])),
                       self._editer(key))
                  for n, key in enumerate(self.rules, 1)]
         self._add(VerticalScroll(*links, classes="list", can_focus=False))
@@ -614,7 +697,7 @@ class MultitapeApp(App):
 
     def _presetLink(self, name, preset, kind):
         title = preset.get("title") or "(no description)"
-        label = Text.assemble((name, COMMAND), "  ", title, (f"  {kind}", GREY))
+        label = Text.assemble((name, paint("command")), "  ", title, (f"  {kind}", paint("muted")))
         return Link(label, lambda: self.submit(f"/preset {name}"))
 
     def _loadPreset(self, name, armed):
@@ -715,6 +798,46 @@ class MultitapeApp(App):
             return
         self._reply(f"deleted {name}")
 
+    # ---- themes ---------------------------------------------------------
+
+    def _savedTheme(self):
+        try:
+            name = json.loads(self.settingsPath.read_text(encoding="utf-8")).get("theme")
+        except (OSError, ValueError, AttributeError):
+            return DEFAULT_THEME
+        return name if name in THEMES else DEFAULT_THEME
+
+    def doTheme(self, argument, armed):
+        if not argument:
+            self._reply("themes (click one to use it)")
+            links = []
+            for name, theme in THEMES.items():
+                label = Text.assemble((name, paint("command")), "  ", theme["about"])
+                if name == self.themeName:
+                    label.append("  in use", style=paint("muted"))
+                links.append(Link(label, lambda name=name: self.submit(f"/theme {name}")))
+            self._add(VerticalScroll(*links, classes="list", can_focus=False))
+            return
+        if argument not in THEMES:
+            self._error(f"there is no theme called {argument}", ["/theme lists them"])
+            return
+        self.useTheme(argument)
+        self._reply(f"theme {argument}: {THEMES[argument]['about']}")
+        try:
+            self.settingsPath.write_text(json.dumps({"theme": argument}) + "\n", encoding="utf-8")
+        except OSError as error:
+            self._error(f"couldn't remember the theme: {error}")
+
+    def useTheme(self, name):
+        """Switch themes and recolour everything already on screen."""
+        self.themeName = name
+        _usePalette(name)
+        self.theme = f"mtm-{name}"
+        for widget in self.query(Static):
+            if isinstance(widget.content, Text):
+                widget.update(recolour(widget.content))
+        self._showStatus()
+
     # ---- running and stepping -------------------------------------------
 
     def doRun(self, argument, armed):
@@ -732,22 +855,22 @@ class MultitapeApp(App):
         self._dropStepLinks()
         self.tm = None
         if not tm.load(w):
-            self._error(Text.assemble(("REJECT", "bold red"), f" '{w}': {tm.haltReason}"))
+            self._error(Text.assemble(("REJECT", paint("reject")), f" '{w}': {tm.haltReason}"))
             return
         accepted = tm.deltaHat(w)
-        head = Text.assemble(("ACCEPT", "bold green") if accepted else ("REJECT", "bold red"),
+        head = Text.assemble(("ACCEPT", paint("accept")) if accepted else ("REJECT", paint("reject")),
                              f" '{w}': {tm.haltReason}")
-        tapes = [Text.assemble((f"tape {i + 1}", GREY), "  ",
-                               tm.tapeContents(i) or (("(blank)", GREY)))
+        tapes = [Text.assemble((f"tape {i + 1}", paint("muted")), "  ",
+                               tm.tapeContents(i) or (("(blank)", paint("muted"))))
                  for i in range(tm.k)]
         self._reply(head, tapes, good=accepted)
         self.tm, self.lastInput, self.totalSteps = tm, w, tm.steps
         self.runView = self._add(Static(classes="machine", markup=False))
         self.stepLinks = self._add(Horizontal(
-            Link(Text("‹ first", style=COMMAND), lambda: self.step("first")),
-            Link(Text("‹ prev", style=COMMAND), lambda: self.step("prev")),
-            Link(Text("next ›", style=COMMAND), lambda: self.step("next")),
-            Link(Text("last ›", style=COMMAND), lambda: self.step("last")),
+            Link(Text("‹ first", style=paint("command")), lambda: self.step("first")),
+            Link(Text("‹ prev", style=paint("command")), lambda: self.step("prev")),
+            Link(Text("next ›", style=paint("command")), lambda: self.step("next")),
+            Link(Text("last ›", style=paint("command")), lambda: self.step("last")),
             Static("or ← → Home End with the prompt empty", classes="note", markup=False),
             classes="links",
         ))
@@ -783,16 +906,16 @@ class MultitapeApp(App):
         tm = self.tm
         text = Text()
         text.append(f"step {tm.steps}/{self.totalSteps}", style="bold")
-        text.append(" · state ", style=GREY)
-        text.append(tm.state.name, style=STATE)
+        text.append(" · state ", style=paint("muted"))
+        text.append(tm.state.name, style=paint("state"))
         if tm.halted:
-            text.append(" · halted, ", style=GREY)
-            text.append(*(("accepted", "green") if tm.accepted else ("rejected", "red")))
+            text.append(" · halted, ", style=paint("muted"))
+            text.append(*(("accepted", paint("ok")) if tm.accepted else ("rejected", paint("error"))))
         for i in range(tm.k):
-            text.append(f"\n  tape {i + 1}   ", style=GREY)
+            text.append(f"\n  tape {i + 1}   ", style=paint("muted"))
             for j, symbol in enumerate(tm.tape[i]):
                 if j == tm.tapeHead[i]:
-                    text.append(f"[{symbol}]", style="bold reverse")
+                    text.append(f"[{symbol}]", style=paint("head"))
                 else:
-                    text.append(f" {symbol} ", style=GREY if symbol == "B" else None)
+                    text.append(f" {symbol} ", style=paint("muted") if symbol == "B" else None)
         self.runView.update(text)
