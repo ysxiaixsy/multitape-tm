@@ -112,6 +112,14 @@ never take the keyboard away from the prompt.
 Changing a rule or a setting after a run freezes that run, because it no
 longer matches the machine. Run the input again to step through it.
 
+Colours help you read the transcript:
+
+- A green `●` means it worked, and a red `●` means an error. ACCEPT is green
+  and REJECT is red.
+- State names are yellow, moves (`L R S`) are magenta, and the blank `B` is grey.
+- Commands named in a reply, and the things you can click, are cyan.
+- Your own lines, labels and hints are grey.
+
 ## Presets
 
 Two ready-made machines. Load one with `/preset add-same` or
