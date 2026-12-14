@@ -5,6 +5,8 @@ command menu, the step links, the rules list and the presets list, but every one
 of those also works from the keyboard.
 """
 
+from pathlib import Path
+
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -12,7 +14,8 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from presets import PRESETS, presetRules
+from presets import (PRESETS, SAVED_FILE, checkPresetName, deletePreset, findPreset, loadSaved,
+                     rulesOf, savePreset)
 from rules import buildMachine, checkRules, formatRule, parseAlphabet, parseRule
 
 HINT = "/ for commands · type a rule or an input · ← → step · ↑ earlier lines · ctrl+q quit"
@@ -30,7 +33,7 @@ COMMANDS = {
     "/delete": ("<n>", "delete rule n", True),
     "/clear": ("", "delete every rule", False),
     "/run": ("[input]", "run an input (nothing after it runs the empty string)", True),
-    "/preset": ("[name]", "list or load a ready-made machine", False),
+    "/preset": ("[name]", "list, load, save or delete presets", False),
     "/quit": ("", "leave the app", False),
 }
 
@@ -165,15 +168,16 @@ class MultitapeApp(App):
     #hint { height: 1; padding: 0 2; color: ansi_bright_black; }
     """
 
-    def __init__(self):
+    def __init__(self, savedPath=SAVED_FILE):
         super().__init__()
+        self.savedPath = savedPath  # where /preset save writes
         self.k = None
         self.sigma = ["0", "1"]
         self.start = "q0"
         self.finals = []
         self.rules = {}  # (state, read) -> (next, write, move), in the order they were typed
         self.tm = None  # the last run's machine, while it still matches the rules
-        self.lastInput = ""
+        self.lastInput = None  # the last input run, kept as a saved preset's sample
         self.totalSteps = 0
         self.history = []
         self.historyIndex = 0
@@ -439,6 +443,8 @@ class MultitapeApp(App):
         lines = [f"{name} {argument}".ljust(22) + about
                  for name, (argument, about, _) in COMMANDS.items()]
         lines += [
+            "/preset save <name> [description]".ljust(36) + "save this machine (saving again edits it)",
+            "/preset delete <name>".ljust(36) + "delete a saved preset",
             "",
             "a line with spaces is a rule:  q0 0B q1 01 RS  or  q0, [0,B] -> q1, [0,1], [R,S]",
             "  (B is the blank; moves are L, R or S; retyping a rule's left side replaces it)",
@@ -549,33 +555,133 @@ class MultitapeApp(App):
     # ---- presets --------------------------------------------------------
 
     def doPreset(self, argument, armed):
+        action, _, rest = argument.partition(" ")
         if not argument:
-            self._reply("presets (click one to load it)")
-            links = [Link(Text.assemble((name, COMMAND), "  ", preset["title"]), self._loader(name))
-                     for name, preset in PRESETS.items()]
-            self._add(VerticalScroll(*links, classes="list", can_focus=False))
+            self._listPresets()
+        elif action == "save":
+            self._savePreset(rest.strip(), armed)
+        elif action == "delete":
+            self._deletePreset(rest.strip(), armed)
+        else:
+            self._loadPreset(argument, armed)
+
+    def _listPresets(self):
+        problem = None
+        try:
+            saved = loadSaved(self.savedPath)
+        except ValueError as error:
+            saved, problem = {}, str(error)
+        self._reply("presets (click one to load it)")
+        links = [self._presetLink(name, preset, "built in") for name, preset in PRESETS.items()]
+        links += [self._presetLink(name, preset, "saved") for name, preset in saved.items()]
+        self._add(VerticalScroll(*links, classes="list", can_focus=False))
+        if problem:
+            self._error(problem)
+        elif not saved:
+            self._note("save your own with /preset save <name> [description]")
+
+    def _presetLink(self, name, preset, kind):
+        title = preset.get("title") or "(no description)"
+        label = Text.assemble((name, COMMAND), "  ", title, (f"  {kind}", GREY))
+        return Link(label, lambda: self.submit(f"/preset {name}"))
+
+    def _loadPreset(self, name, armed):
+        try:
+            preset = findPreset(name, self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
             return
-        if argument not in PRESETS:
-            self._error(f"there is no preset called {argument}", ["/preset lists them"])
+        if preset is None:
+            self._error(f"there is no preset called {name}", ["/preset lists them"])
             return
-        line = f"/preset {argument}"
+        line = f"/preset {name}"
         if self.rules and armed != line:
             self.armed = line
             self._error(f"this replaces your {plural(len(self.rules), 'rule')}",
-                        [f"type /preset {argument} again to do it"])
+                        [f"type /preset {name} again to do it"])
             return
-        preset = PRESETS[argument]
+        try:
+            rules = rulesOf(preset)
+        except ValueError as error:
+            self._error(f"{name} can't be loaded: {error}")
+            return
         self.k, self.sigma = preset["k"], list(preset["sigma"])
         self.start, self.finals = preset["start"], list(preset["finals"])
-        self.rules = presetRules(argument)
-        self._reply(f"loaded {argument}: {preset['title']}",
-                    [f"{plural(len(self.rules), 'rule')}, {plural(self.k, 'tape')}: "
-                     f"x+y on tape 1, x copied to tape 2, the sum written on tape 3",
-                     f"try: {preset['sample']}"])
+        self.rules = rules
+        details = [f"{plural(len(rules), 'rule')}, {plural(self.k, 'tape')}"]
+        if preset.get("notes"):
+            details.append(preset["notes"])
+        if preset.get("sample") is not None:
+            details.append(f"try: {preset['sample'] or '/run (the empty string)'}")
+        self._reply(f"loaded {name}: {preset.get('title') or '(no description)'}", details)
         self._machineChanged()
 
-    def _loader(self, name):
-        return lambda: self.submit(f"/preset {name}")
+    def _savePreset(self, rest, armed):
+        name, _, title = rest.partition(" ")
+        if not name:
+            self._error("give the preset a name, like /preset save mult3",
+                        ["a description can follow: /preset save mult3 multiply by 3"])
+            return
+        if not self.k or not self.rules:
+            self._error("there are no rules to save yet")
+            return
+        try:
+            checkPresetName(name)
+            existing = loadSaved(self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
+            return
+        line = f"/preset save {rest}"
+        if name in existing and armed != line:
+            self.armed = line
+            self._error(f"{name} is already saved", [f"type {line} again to replace it"])
+            return
+        preset = {
+            "title": title.strip() or existing.get(name, {}).get("title", ""),
+            "k": self.k,
+            "sigma": list(self.sigma),
+            "start": self.start,
+            "finals": list(self.finals),
+            "rules": [self._ruleText(key) for key in self.rules],
+            "sample": self.lastInput,
+        }
+        try:
+            savePreset(name, preset, self.savedPath)
+        except (ValueError, OSError) as error:
+            self._error(f"couldn't save {name}: {error}")
+            return
+        self._reply(f"saved {name}", [
+            f"{plural(len(self.rules), 'rule')}, {plural(self.k, 'tape')}, "
+            f"in {Path(self.savedPath).name}",
+            f"load it any time with /preset {name}",
+        ])
+
+    def _deletePreset(self, name, armed):
+        if not name:
+            self._error("give the name to delete, like /preset delete mult3")
+            return
+        if name in PRESETS:
+            self._error(f"{name} is built in, so it can't be deleted")
+            return
+        try:
+            saved = loadSaved(self.savedPath)
+        except ValueError as error:
+            self._error(str(error))
+            return
+        if name not in saved:
+            self._error(f"there is no saved preset called {name}", ["/preset lists them"])
+            return
+        line = f"/preset delete {name}"
+        if armed != line:
+            self.armed = line
+            self._error(f"this deletes the saved preset {name}", [f"type {line} again to do it"])
+            return
+        try:
+            deletePreset(name, self.savedPath)
+        except (ValueError, OSError) as error:
+            self._error(f"couldn't delete {name}: {error}")
+            return
+        self._reply(f"deleted {name}")
 
     # ---- running and stepping -------------------------------------------
 
