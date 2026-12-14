@@ -122,8 +122,11 @@ Colours help you read the transcript:
 
 ## Presets
 
-Two ready-made machines. Load one with `/preset add-same` or
-`/preset add-any`, then type an input such as `101+11`.
+`/preset` lists the presets, both the built-in ones and the ones you saved.
+Click one, or type `/preset <name>`, to load it, then type an input such as
+`101+11`.
+
+### Built-in presets
 
 | Preset | What it does | Rules |
 |---|---|---|
@@ -138,6 +141,26 @@ missing number (`1+`), no `+` and two `+`.
 Loading a preset replaces your rules. If you have rules, type the
 `/preset` line twice. A loaded preset's rules are ordinary rules, so you can
 edit them.
+
+### Your own presets
+
+| Command | What it does |
+|---|---|
+| `/preset save mult3 multiply by 3` | Saves the current machine as `mult3`, with a description |
+| `/preset mult3` | Loads it |
+| `/preset delete mult3` | Deletes it (type it twice) |
+
+- **What's saved:** the tapes, alphabet, start, final states and rules. The
+  last input you ran becomes its "try:" sample.
+- **Editing:** load the preset, change it, then save it under the same name.
+  Saving over a saved preset asks you to type the line twice.
+- **The built-in presets** can't be overwritten or deleted. To change one,
+  save your edited version under a new name.
+- **Names** use letters, digits, `-` and `_`.
+- **Where they're kept:** `saved-presets.json` in the project folder. Commit it
+  to share your presets with your teammate through GitHub. Rules are stored as
+  the lines you'd type, so the file is easy to read. If the file is damaged,
+  the app says so and won't save over it.
 
 ## Plain mode
 
@@ -182,8 +205,8 @@ off either end, so they act infinite.
 
 Everything that belongs to one particular machine happens outside the classes.
 `rules.py` reads the rules you type, makes the `State`s and wires them with
-`setNext`, then builds the `MultiTapeTM`. `presets.py` holds the preset
-machines as the same typed rule lines. `tui.py` (the app) and `plain.py`
+`setNext`, then builds the `MultiTapeTM`. `presets.py` holds the built-in preset
+machines as the same typed rule lines, and saves and loads your own. `tui.py` (the app) and `plain.py`
 (plain mode) are the two screens over it, and `main.py` picks one.
 
 Stepping in the app is the real machine stepping again, not a replay of a
@@ -199,4 +222,5 @@ py -m unittest discover -s tests -v
 `tests/test_lesson_machines.py` runs whole machines: a 3-tape binary adder and
 a unary copy. They are our own, not the lesson 4.2 versions.
 `tests/test_presets.py` checks both preset adders' sums and the inputs they
-reject.
+reject, and saving, loading and deleting your own presets. The tests use a
+temporary file, never your `saved-presets.json`.
