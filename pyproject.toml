@@ -13,4 +13,4 @@ dependencies = ["textual>=8.2"]
 mtm = "main:main"
 
 [tool.setuptools]
-py-modules = ["multitape_tm", "rules", "plain", "tui", "main"]
+py-modules = ["multitape_tm", "rules", "presets", "plain", "tui", "main"]
