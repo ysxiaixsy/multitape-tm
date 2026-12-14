@@ -176,7 +176,6 @@ class AppTest(unittest.TestCase):
         await self.pilot.pause()
         self.assertIn("Quit", [key.description for key in self.app.query("FooterKey")])
 
-    @unittest.expectedFailure  # fixed in the next commit
     @withApp
     async def test_changing_a_rule_after_a_run_asks_for_a_new_run(self):
         await self.enterCopyMachine()
@@ -188,7 +187,6 @@ class AppTest(unittest.TestCase):
         await self.click("next")
         self.assertIn("run an input first", self.shown("status"))
 
-    @unittest.expectedFailure  # fixed in the next commit
     @withApp
     async def test_changing_the_final_states_after_a_run_asks_for_a_new_run(self):
         await self.enterCopyMachine()

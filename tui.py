@@ -113,6 +113,10 @@ class MultitapeApp(App):
         elif event.input.id == "input":
             self._safely(self.runInput)
 
+    def on_input_changed(self, event: Input.Changed):
+        if event.input.id in ("k", "sigma", "start", "finals"):
+            self._forgetRun()
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected):
         key = self._ruleKeys[event.option_index]
         self._selectedKey = key
@@ -175,6 +179,7 @@ class MultitapeApp(App):
         self._say("all rules removed")
 
     def _showRules(self):
+        self._forgetRun()
         self._ruleKeys = list(self.rules)
         ruleList = self.query_one("#rules", OptionList)
         ruleList.clear_options()
@@ -206,6 +211,14 @@ class MultitapeApp(App):
         self.query_one("#result", Static).update("\n".join(lines))
         self._say("use |<  <  >  >| to walk through the run")
         self._showMachine()
+
+    def _forgetRun(self):
+        """The machine changed, so the last run no longer shows it: drop the run."""
+        if self.tm is None:
+            return
+        self.tm = None
+        self.query_one("#result", Static).update("the machine changed: press Run to run it again")
+        self.query_one("#tapes", Static).update("")
 
     def _needRun(self):
         if self.tm is None:
