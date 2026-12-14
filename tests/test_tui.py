@@ -395,6 +395,25 @@ class AppTest(unittest.TestCase):
         styles = self.app.query_one("#transcript").styles
         self.assertEqual(styles.scrollbar_color, Color.parse("ansi_bright_black"))
 
+    # ---- header and logo ------------------------------------------------
+
+    @withApp
+    async def test_the_header_is_a_labelled_bar_set_off_by_a_line(self):
+        header = self.app.query_one("#status", Static)
+        self.assertEqual(header.styles.border_bottom[0], "solid")
+        self.assertIn("machine", str(header.content))
+        self.assertEqual(header.region.y, 0)
+
+    @withApp
+    async def test_the_welcome_box_shows_the_logo_beside_the_text(self):
+        from tui import LOGO
+        logo = self.app.query_one("#logo", Static)
+        self.assertEqual(str(logo.content), LOGO)
+        self.assertEqual(len(LOGO.splitlines()), 3)
+        words = self.app.query_one("#welcome-text", Static)
+        self.assertGreater(words.region.x, logo.region.right - 1)
+        self.assertEqual(words.region.y, logo.region.y)
+
     # ---- mouse ----------------------------------------------------------
 
     @withApp
