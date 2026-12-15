@@ -30,6 +30,7 @@ CMSC 141 final project, section XII (Multitape TM).
 - [How it works, in plain words](#how-it-works-in-plain-words)
 - [Project layout](#project-layout)
 - [Run the tests](#run-the-tests)
+- [License](#license)
 
 ## Quick start
 
@@ -293,6 +294,7 @@ main.py              the mtm command: picks the app or plain mode
 saved-presets.json   your saved presets (created when you save one)
 tests/               unittest suite
 docs/                design notes, plans and the README screenshot
+LICENSE              MIT
 ```
 
 ## Run the tests
@@ -306,3 +308,7 @@ a unary copy. They are our own, not the lesson 4.2 versions.
 `tests/test_presets.py` checks both preset adders' sums and the inputs they
 reject, and saving, loading and deleting your own presets. The tests use a
 temporary file, never your `saved-presets.json`.
+
+## License
+
+MIT. See [LICENSE](LICENSE). © 2026 Joseph Patrick Salomeo and Yuan Miguel Birondo.
